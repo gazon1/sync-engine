@@ -10,10 +10,12 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -45,6 +47,143 @@ class SyncCoordinatorTest {
             assertEquals(9, results.count { !it }, "concurrent triggers are coalesced")
             assertTrue(runs < 10, "coalescing collapses triggers, runs=$runs")
             assertTrue(runs >= 1)
+        }
+
+    @Test
+    fun triggerDuringActiveCycleRunsOnceAfterCompletionWithoutLostRequests() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val gate = CompletableDeferred<Unit>()
+            var active = 0
+            var maxActive = 0
+            var runs = 0
+
+            val first =
+                async {
+                    coordinator.requestCycle {
+                        active++
+                        maxActive = maxOf(maxActive, active)
+                        runs++
+                        gate.await()
+                        active--
+                    }
+                }
+            runCurrent()
+
+            val waiting =
+                List(5) {
+                    async {
+                        coordinator.requestCycle {
+                            active++
+                            maxActive = maxOf(maxActive, active)
+                            runs++
+                            active--
+                        }
+                    }
+                }
+            runCurrent()
+
+            gate.complete(Unit)
+            val firstResult = first.await()
+            val waitingResults = waiting.awaitAll()
+
+            assertTrue(firstResult)
+            assertEquals(5, waitingResults.count { !it })
+            assertEquals(1, maxActive, "mutation cycles must never overlap")
+            assertEquals(2, runs, "pending triggers coalesce into one additional run")
+        }
+
+    @Test
+    fun triggerAtCycleCompletionBoundaryIsHandled() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val gate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            val first =
+                async {
+                    coordinator.requestCycle {
+                        runs++
+                        gate.await()
+                    }
+                }
+            runCurrent()
+
+            val second = async { coordinator.requestCycle { runs++ } }
+            runCurrent()
+            gate.complete(Unit)
+            second.await()
+            first.await()
+
+            assertEquals(
+                2,
+                runs,
+                "a trigger registered around cycle completion must not be dropped",
+            )
+
+            val third = coordinator.requestCycle { runs++ }
+            assertTrue(third)
+            assertEquals(3, runs)
+        }
+
+    @Test
+    fun exceptionReleasesRunnerAndKeepsRegisteredPendingRequest() =
+        runTest {
+            supervisorScope {
+                val coordinator = SyncCoordinator()
+                val gate = CompletableDeferred<Unit>()
+                var runs = 0
+
+                val failing =
+                    async {
+                        coordinator.requestCycle {
+                            runs++
+                            gate.await()
+                            throw IllegalStateException("boom")
+                        }
+                    }
+                runCurrent()
+
+                val pending = async { coordinator.requestCycle { runs++ } }
+                runCurrent()
+
+                gate.complete(Unit)
+                assertFailsWith<IllegalStateException> { failing.await() }
+                assertTrue(pending.await(), "pending request must run after exception")
+                assertEquals(2, runs)
+
+                assertTrue(coordinator.requestCycle { runs++ }, "coordinator accepts new requests")
+                assertEquals(3, runs)
+            }
+        }
+
+    @Test
+    fun cancelledWaitingCallerDoesNotLeaveStaleTriggerOrBreakState() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val gate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            val active =
+                async {
+                    coordinator.requestCycle {
+                        runs++
+                        gate.await()
+                    }
+                }
+            runCurrent()
+
+            val cancelled = async { coordinator.requestCycle { runs++ } }
+            runCurrent()
+            cancelled.cancel()
+            cancelled.join()
+
+            gate.complete(Unit)
+            assertTrue(active.await())
+            assertEquals(1, runs, "cancelled wait must not schedule an extra cycle")
+
+            assertTrue(coordinator.requestCycle { runs++ })
+            assertEquals(2, runs)
         }
 }
 
@@ -122,5 +261,113 @@ class SyncEngineTest {
             assertEquals(SyncCycleResult.NoScope, result)
             assertTrue(transport.pushCalls.isEmpty())
             assertEquals(0, store.captureCount)
+        }
+
+    @Test
+    fun scopeSwitchDuringActiveCycleRunsNewScopeAfterCurrentCycle() =
+        runTest {
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1", scope = testScope, documentId = "doc-a"))
+            storage.seedShadow(
+                shadowRecord(scope = testScope, documentId = "doc-a", inFlightPatchId = "P1"),
+            )
+            storage.seedOutbox(outboxRecord("P2", scope = otherScope, documentId = "doc-b"))
+            storage.seedShadow(
+                shadowRecord(scope = otherScope, documentId = "doc-b", inFlightPatchId = "P2"),
+            )
+
+            val gate = CompletableDeferred<Unit>()
+            val transport = InMemoryTransport()
+            transport.pushGate = gate
+            transport.pushHandler = { patches ->
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patchId, 1L) })
+            }
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val scopeProvider = InMemoryScopeProvider(testScope)
+            val engine =
+                SyncEngine(
+                    scopeProvider = scopeProvider,
+                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                )
+
+            val first = async { engine.requestSync() }
+            runCurrent()
+            assertEquals(
+                listOf(listOf("P1")),
+                transport.pushCalls.map { call -> call.map { it.patchId } },
+            )
+
+            scopeProvider.current = otherScope
+            val second = async { engine.requestSync() }
+            runCurrent()
+            assertEquals(1, transport.pushCalls.size)
+
+            gate.complete(Unit)
+            val firstResult = first.await()
+            val secondResult = second.await()
+
+            assertTrue(firstResult is SyncCycleResult.Ran)
+            assertTrue(secondResult is SyncCycleResult.Ran)
+            assertEquals(
+                listOf(listOf("P1"), listOf("P2")),
+                transport.pushCalls.map { call -> call.map { it.patchId } },
+            )
+            assertTrue("P1" !in storage.outbox)
+            assertTrue("P2" !in storage.outbox)
+        }
+
+    @Test
+    fun stalePendingScopeIsSupersededByNewScopeRequest() =
+        runTest {
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1", scope = testScope, documentId = "doc-a"))
+            storage.seedShadow(
+                shadowRecord(scope = testScope, documentId = "doc-a", inFlightPatchId = "P1"),
+            )
+            storage.seedOutbox(outboxRecord("P2", scope = otherScope, documentId = "doc-b"))
+            storage.seedShadow(
+                shadowRecord(scope = otherScope, documentId = "doc-b", inFlightPatchId = "P2"),
+            )
+
+            val gate = CompletableDeferred<Unit>()
+            val transport = InMemoryTransport()
+            transport.pushGate = gate
+            transport.pushHandler = { patches ->
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patchId, 1L) })
+            }
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val scopeProvider = InMemoryScopeProvider(testScope)
+            val engine =
+                SyncEngine(
+                    scopeProvider = scopeProvider,
+                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                )
+
+            val first = async { engine.requestSync() }
+            runCurrent()
+
+            val stale = async { engine.requestSync() }
+            runCurrent()
+
+            scopeProvider.current = otherScope
+            val current = async { engine.requestSync() }
+            runCurrent()
+
+            gate.complete(Unit)
+            val firstResult = first.await()
+            val staleResult = stale.await()
+            val currentResult = current.await()
+
+            assertTrue(firstResult is SyncCycleResult.Ran)
+            assertEquals(SyncCycleResult.Coalesced, staleResult)
+            assertTrue(currentResult is SyncCycleResult.Ran)
+            assertEquals(
+                listOf(listOf("P1"), listOf("P2")),
+                transport.pushCalls.map { call -> call.map { it.patchId } },
+            )
         }
 }

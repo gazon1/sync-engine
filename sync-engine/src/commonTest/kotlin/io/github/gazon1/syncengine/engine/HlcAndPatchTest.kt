@@ -3,9 +3,13 @@ package io.github.gazon1.syncengine.engine
 import io.github.gazon1.syncengine.contract.HlcTimestamp
 import io.github.gazon1.syncengine.contract.PatchOperation
 import io.github.gazon1.syncengine.contract.SyncValue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
@@ -108,6 +112,61 @@ class HlcEngineTest {
             val start = mono.nowNanos()
             val elapsed = engine.elapsedNanos(start)
             assertTrue(elapsed != null && elapsed < 1_000_000L, "elapsed=$elapsed")
+        }
+
+    @Test
+    fun concurrentSavesSerializeSoOlderTimestampNeverOverwritesNewer() =
+        runTest {
+            val store = ControlledHlcStore()
+            val wall = MutableWallClock(1_000L)
+            val gate = CompletableDeferred<Unit>()
+            val firstTimestamp = HlcTimestamp(1_000L, 0L, "n1")
+            store.gate = firstTimestamp to gate
+            val engine = HlcEngine("n1", store, wall)
+
+            val first = async { engine.tick() }
+            runCurrent()
+            assertEquals(listOf(firstTimestamp), store.saveAttempts)
+
+            wall.nowMillis = 2_000L
+            val second = async { engine.tick() }
+            runCurrent()
+
+            gate.complete(Unit)
+            val firstResult = first.await()
+            val secondResult = second.await()
+
+            assertEquals(firstTimestamp, firstResult)
+            assertEquals(HlcTimestamp(2_000L, 0L, "n1"), secondResult)
+            assertEquals(listOf(firstTimestamp, secondResult), store.saveCompletions)
+            assertEquals(secondResult, store.timestamps["n1"])
+        }
+
+    @Test
+    fun failedSaveDoesNotCountAsPersistedAndNextTickPersists() =
+        runTest {
+            val store = ControlledHlcStore()
+            val wall = MutableWallClock(1_000L)
+            val engine = HlcEngine("n1", store, wall)
+
+            store.failure = IllegalStateException("disk full")
+            assertFailsWith<IllegalStateException> { engine.tick() }
+            assertTrue(store.timestamps.isEmpty())
+            assertEquals(1, store.saveAttempts.size)
+            assertTrue(store.saveCompletions.isEmpty())
+
+            store.failure = null
+            val next = engine.tick()
+
+            assertEquals(HlcTimestamp(1_000L, 1L, "n1"), next)
+            assertEquals(next, store.timestamps["n1"])
+            assertEquals(2, store.saveAttempts.size)
+            assertEquals(listOf(next), store.saveCompletions)
+
+            val restarted = HlcEngine("n1", store, MutableWallClock(1_000L))
+            val continued = restarted.tick()
+            assertEquals(HlcTimestamp(1_000L, 2L, "n1"), continued)
+            assertEquals(continued, store.timestamps["n1"])
         }
 }
 

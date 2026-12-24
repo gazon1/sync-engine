@@ -26,6 +26,7 @@ public class HlcEngine(
     private val monotonicClock: MonotonicClock? = null,
 ) {
     private val mutex = Mutex()
+    private val saveMutex = Mutex()
     private val ready = CompletableDeferred<Unit>()
     private var last: HlcTimestamp? = null
     private var loaded = false
@@ -103,18 +104,12 @@ public class HlcEngine(
     public fun monotonicNowNanos(): Long? = monotonicClock?.nowNanos()
 
     private suspend fun persistForward(timestamp: HlcTimestamp) {
-        val shouldWrite =
-            mutex.withLock {
-                val already = written
-                if (already != null && timestamp.isNotNewerThan(already)) {
-                    false
-                } else {
-                    written = timestamp
-                    true
-                }
+        saveMutex.withLock {
+            val already = written
+            if (already == null || !timestamp.isNotNewerThan(already)) {
+                store.save(timestamp)
+                written = timestamp
             }
-        if (shouldWrite) {
-            store.save(timestamp)
         }
     }
 

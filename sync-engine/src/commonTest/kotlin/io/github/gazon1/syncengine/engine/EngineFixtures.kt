@@ -16,6 +16,7 @@ import io.github.gazon1.syncengine.contract.SyncScopeProvider
 import io.github.gazon1.syncengine.contract.SyncShadowRecord
 import io.github.gazon1.syncengine.contract.SyncValue
 import io.github.gazon1.syncengine.contract.WallClock
+import kotlinx.coroutines.CompletableDeferred
 
 internal val testScope: SyncScope = SyncScope("owner-1", "profile-1")
 internal val otherScope: SyncScope = SyncScope("owner-2", "profile-2")
@@ -64,6 +65,27 @@ internal class InMemoryHlcStore : HlcStore {
 
     override suspend fun save(timestamp: HlcTimestamp) {
         saveCount++
+        timestamps[timestamp.nodeId] = timestamp
+    }
+}
+
+internal class ControlledHlcStore : HlcStore {
+    val timestamps = mutableMapOf<String, HlcTimestamp>()
+    val saveAttempts = mutableListOf<HlcTimestamp>()
+    val saveCompletions = mutableListOf<HlcTimestamp>()
+    var failure: Throwable? = null
+    var gate: Pair<HlcTimestamp, CompletableDeferred<Unit>>? = null
+
+    override suspend fun load(nodeId: String): HlcTimestamp? = timestamps[nodeId]
+
+    override suspend fun save(timestamp: HlcTimestamp) {
+        saveAttempts += timestamp
+        val gated = gate
+        if (gated != null && gated.first == timestamp) {
+            gated.second.await()
+        }
+        failure?.let { throw it }
+        saveCompletions += timestamp
         timestamps[timestamp.nodeId] = timestamp
     }
 }

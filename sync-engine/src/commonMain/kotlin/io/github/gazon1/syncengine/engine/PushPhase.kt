@@ -178,14 +178,20 @@ public class PushPhase(
             }
 
         val sent = patchIds.toSet()
-        val known = result.outcomes.filter { it.patchId in sent }
+        if (result.outcomes.any { it.patchId !in sent }) {
+            // A response with unknown patch ids is a protocol failure; no outcome in
+            // it is trustworthy, so every sent patch remains delivery-unknown.
+            return patchIds.map {
+                PushOutcome.DeliveryUnknown(it, "protocol-failure:unknown-patch-id")
+            }
+        }
+        val known = result.outcomes
         val knownIds = known.map { it.patchId }.toSet()
         val missing =
             patchIds.filter { it !in knownIds }.map {
                 PushOutcome.DeliveryUnknown(it, "missing-response")
             }
-        // Outcomes for patch ids we never sent are a protocol failure and are not
-        // settled. Duplicate ids are already rejected by PushBatchResult construction.
+        // Duplicate ids are already rejected by PushBatchResult construction.
         return known + missing
     }
 }

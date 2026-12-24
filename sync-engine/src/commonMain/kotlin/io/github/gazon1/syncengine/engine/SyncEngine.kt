@@ -51,7 +51,7 @@ public class SyncEngine(
         var pullResult: PullResult? = null
 
         val ran =
-            coordinator.requestCycle {
+            coordinator.requestCycle(scope) {
                 pushSummary = pushPhase.run(scope)
                 pullResult = pullPhase.run(scope)
             }

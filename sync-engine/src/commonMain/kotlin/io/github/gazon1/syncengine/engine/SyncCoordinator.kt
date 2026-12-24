@@ -1,7 +1,10 @@
 package io.github.gazon1.syncengine.engine
 
-import kotlinx.coroutines.channels.Channel
+import io.github.gazon1.syncengine.contract.SyncScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Single-flight cycle coordinator.
@@ -16,8 +19,16 @@ import kotlinx.coroutines.sync.Mutex
  * non-overlap and trigger coalescing.
  */
 public class SyncCoordinator {
-    private val mutex = Mutex()
-    private val triggers = Channel<Unit>(Channel.CONFLATED)
+    private class Ticket(
+        val key: Any,
+    ) {
+        var cancelled: Boolean = false
+    }
+
+    private val stateMutex = Mutex()
+    private val runnerMutex = Mutex()
+    private val pendingTickets = mutableListOf<Ticket>()
+    private var pendingKey: Any? = null
 
     /**
      * Runs [cycle] as the single active cycle, or conflates this trigger into an
@@ -26,21 +37,92 @@ public class SyncCoordinator {
      * Returns `true` when this call acquired the runner lock and executed the cycle(s);
      * `false` when it was coalesced into a cycle another caller was already running.
      */
-    public suspend fun requestCycle(cycle: suspend () -> Unit): Boolean {
-        triggers.trySend(Unit)
+    public suspend fun requestCycle(cycle: suspend () -> Unit): Boolean =
+        requestCycleByKey(DEFAULT_KEY, cycle)
 
-        if (mutex.tryLock()) {
-            try {
-                while (true) {
-                    val signal = triggers.tryReceive().getOrNull() ?: break
-                    cycle()
-                }
-                return true
-            } finally {
-                mutex.unlock()
+    internal suspend fun requestCycle(
+        scope: SyncScope,
+        cycle: suspend () -> Unit,
+    ): Boolean = requestCycleByKey(scope, cycle)
+
+    private suspend fun requestCycleByKey(
+        key: Any,
+        cycle: suspend () -> Unit,
+    ): Boolean {
+        val ticket = Ticket(key)
+        stateMutex.withLock {
+            if (pendingKey != key) {
+                pendingTickets.clear()
             }
+            pendingKey = key
+            pendingTickets += ticket
         }
 
-        return false
+        var acquired = false
+        var ran = false
+        try {
+            runnerMutex.lock()
+            acquired = true
+            while (true) {
+                val claimed =
+                    stateMutex.withLock {
+                        if (pendingKey == key && pendingTickets.isNotEmpty()) {
+                            val tickets = pendingTickets.toList()
+                            pendingTickets.clear()
+                            pendingKey = null
+                            tickets
+                        } else {
+                            runnerMutex.unlock()
+                            acquired = false
+                            null
+                        }
+                    } ?: break
+                ran = true
+                try {
+                    cycle()
+                } catch (failure: Throwable) {
+                    withContext(NonCancellable) {
+                        requeue(key, claimed, ticket)
+                    }
+                    throw failure
+                }
+            }
+            return ran
+        } finally {
+            withContext(NonCancellable) {
+                stateMutex.withLock {
+                    if (acquired) {
+                        runnerMutex.unlock()
+                    }
+                    ticket.cancelled = true
+                    pendingTickets.remove(ticket)
+                    if (pendingTickets.isEmpty()) {
+                        pendingKey = null
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun requeue(
+        key: Any,
+        claimed: List<Ticket>,
+        owner: Ticket,
+    ) {
+        stateMutex.withLock {
+            val remaining = claimed.filter { it !== owner && !it.cancelled }
+            if (remaining.isEmpty()) return@withLock
+            if (pendingKey != null && pendingKey != key) return@withLock
+            pendingKey = key
+            for (ticket in remaining) {
+                if (ticket !in pendingTickets) {
+                    pendingTickets += ticket
+                }
+            }
+        }
+    }
+
+    private companion object {
+        val DEFAULT_KEY: Any = Any()
     }
 }
