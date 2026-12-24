@@ -1,17 +1,15 @@
 plugins {
-    alias(libs.plugins.kotlin.jvm)
-    id("detekt-convention")
-    id("dokka-convention")
-    id("spotless-convention")
+    alias(libs.plugins.dokka)
 }
 
 dependencies {
-    dokka(project(":lib"))
-    dokka(project(":examples"))
+    dokka(project(":sync-contract"))
+    dokka(project(":sync-engine"))
+    dokka(project(":sync-testkit"))
 }
 
 dokka {
-    moduleName.set("Kotlin Multiplatform Library Template")
+    moduleName.set("Sync Engine")
     dokkaPublications.html {
         outputDirectory = layout.projectDirectory.dir("public/apidocs")
     }
