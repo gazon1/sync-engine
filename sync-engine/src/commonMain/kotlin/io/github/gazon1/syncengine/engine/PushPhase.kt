@@ -64,7 +64,7 @@ public class PushPhase(
         var accepted = 0
         var retried = 0
         var deadLettered = 0
-        var failure: Throwable? = null
+        lateinit var summary: PushSummary
 
         try {
             val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch })
@@ -148,41 +148,43 @@ public class PushPhase(
                 // Diagnostic observers cannot affect the push result.
             }
 
-            return PushSummary(
-                processed = claimed.size,
-                accepted = accepted,
-                retried = retried,
-                deadLettered = deadLettered,
-                releasedClaims = 0,
-            )
-        } catch (error: Throwable) {
-            failure = error
-            throw error
-        } finally {
-            // Claim cleanup must survive cancellation and must not lose work. Release
-            // is idempotent in the adapter: rows already settled, deferred or shelved
-            // are unaffected; rows still claimed go back to the queue.
-            var cleanupFailure: Throwable? = null
-            withContext(NonCancellable) {
-                try {
-                    storage.releaseClaims(scope, patchIds.toSet())
-                } catch (error: Throwable) {
-                    cleanupFailure = error
-                }
+            summary =
+                PushSummary(
+                    processed = claimed.size,
+                    accepted = accepted,
+                    retried = retried,
+                    deadLettered = deadLettered,
+                    releasedClaims = 0,
+                )
+        } catch (expectedError: Throwable) {
+            val cleanupFailure = releaseClaims(scope, patchIds)
+            if (cleanupFailure != null && expectedError !== cleanupFailure) {
+                expectedError.addSuppressed(cleanupFailure)
             }
-            val cleanup = cleanupFailure
-            if (cleanup != null) {
-                val primaryFailure = failure
-                if (primaryFailure != null) {
-                    if (primaryFailure !== cleanup) {
-                        primaryFailure.addSuppressed(cleanup)
-                    }
-                } else {
-                    throw cleanup
-                }
+            throw expectedError
+        }
+        // Claim cleanup must survive cancellation and must not lose work. Release
+        // is idempotent in the adapter: rows already settled, deferred or shelved
+        // are unaffected; rows still claimed go back to the queue.
+        val cleanupFailure = releaseClaims(scope, patchIds)
+        if (cleanupFailure != null) {
+            throw cleanupFailure
+        }
+        return summary
+    }
+
+    private suspend fun releaseClaims(
+        scope: SyncScope,
+        patchIds: List<String>,
+    ): Throwable? =
+        withContext(NonCancellable) {
+            try {
+                storage.releaseClaims(scope, patchIds.toSet())
+                null
+            } catch (expectedError: Throwable) {
+                expectedError
             }
         }
-    }
 
     private suspend fun obtainOutcomes(
         patchIds: List<String>,
@@ -193,13 +195,13 @@ public class PushPhase(
                 transport.push(patches)
             } catch (cancellation: CancellationException) {
                 throw cancellation
-            } catch (e: Exception) {
+            } catch (expectedException: Exception) {
                 // Ambiguous/protocol failure: the request may have reached the server.
                 // Never collapse to success or definitive rejection; preserve patch ids.
                 return patchIds.map {
                     PushOutcome.DeliveryUnknown(
                         it,
-                        "transport-failure:${e.message ?: e::class.simpleName}",
+                        "transport-failure:${expectedException.message ?: expectedException::class.simpleName}",
                     )
                 }
             }

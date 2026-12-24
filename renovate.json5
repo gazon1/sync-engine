@@ -2,11 +2,34 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", ":rebaseStalePrs"],
   "labels": ["dependencies"],
+  "enabledManagers": ["gradle", "gradle-wrapper", "github-actions", "mise"],
+  "ignorePaths": [".github/workflows/*.yml"],
+  "github-actions": {
+    "managerFilePatterns": ["/^\\.github\\/pkl\\/actions\\.lock\\.yml$/"]
+  },
   "packageRules": [
     {
       "description": "Group Kotlin ecosystem updates",
       "matchPackageNames": ["/^org\\.jetbrains\\.kotlin.*/", "/^org\\.jetbrains\\.kotlinx.*/"],
       "groupName": "Kotlin ecosystem"
+    },
+    {
+      "description": "GitHub Actions are pinned in the lock file; generated workflows are a projection and are not edited by Renovate.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": ["/^\\.github\\/pkl\\/actions\\.lock\\.yml$/"],
+      "groupName": "github actions"
+    },
+    {
+      "description": "The Pkl CLI generates the workflows, so its update must arrive with regenerated YAML.",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["pkl"],
+      "groupName": "pkl cli"
+    },
+    {
+      "description": "Keep Gradle wrapper and version catalog updates visible in the build toolchain group.",
+      "matchManagers": ["gradle", "gradle-wrapper"],
+      "groupName": "build toolchain",
+      "matchPackageNames": ["/^dev\\.detekt($|[.:_-])/", "/^gradle$/"]
     }
   ]
 }

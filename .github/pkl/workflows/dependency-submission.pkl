@@ -1,0 +1,39 @@
+// Submit the Gradle dependency graph on main updates.
+amends "../lib/Workflow.pkl"
+
+import "../lib/Policy.pkl" as Policy
+
+name = "Dependency Submission"
+
+on {
+  push {
+    branches {
+      "main"
+    }
+  }
+  workflow_dispatch = new WorkflowDispatch {}
+}
+
+permissions = Policy.contentsWritePermissions()
+
+concurrency = Policy.perRefConcurrency("dependency-submission", true)
+
+jobs {
+  ["submit-dependencies"] {
+    name = "Submit dependency graph"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 15
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      new {
+        name = "Generate and submit dependency graph"
+        uses = "gradle/actions/dependency-submission"
+        with {
+          ["additional-arguments"] = "-x test"
+        }
+      }
+    }
+  }
+}

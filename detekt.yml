@@ -1,10 +1,164 @@
-style:
-  MaxLineLength:
-    maxLineLength: 100
-  MagicNumber:
+# Detekt owns semantic and static analysis: correctness, complexity, naming,
+# exceptions, performance, coroutines and selected style rules.
+#
+# ktlint CLI owns formatting and layout (see .editorconfig). There is no detekt
+# formatting wrapper or duplicated formatting rule. MaxLineLength is therefore
+# disabled; ktlint enforces max_line_length = 100 from .editorconfig.
+#
+# Run with: ./gradlew detektAll (or make detekt). No baseline is used.
+
+config:
+  validation: true
+  warningsAsErrors: true
+  excludes: []
+
+complexity:
+  active: true
+  ComplexCondition:
+    active: true
+  LongMethod:
+    active: true
+    allowedLines: 120
+  LongParameterList:
+    active: true
+    allowedFunctionParameters: 8
+    allowedConstructorParameters: 8
+    ignoreDefaultParameters: false
+    ignoreDataClasses: true
+  CyclomaticComplexMethod:
+    active: true
+    # The pull loop coordinates fetch, validation, apply, commit and cursor-hold
+    # exits in one state-machine function.
+    allowedComplexity: 25
+  TooManyFunctions:
+    active: true
+    allowedFunctionsPerFile: 25
+    allowedFunctionsPerClass: 20
+    allowedFunctionsPerInterface: 20
     excludes:
       - '**/test/**'
       - '**/commonTest/**'
       - '**/jvmTest/**'
-      - '**/examples/**'
+      - '**/androidUnitTest/**'
+      - '**/androidInstrumentedTest/**'
+      - '**/androidHostTest/**'
+  NestedBlockDepth:
+    active: true
+    allowedDepth: 5
+  LargeClass:
+    active: true
+    allowedLines: 600
 
+coroutines:
+  active: true
+
+empty-blocks:
+  active: true
+
+exceptions:
+  active: true
+  TooGenericExceptionCaught:
+    active: true
+    # A broad catch at a port boundary is deliberate and named `expected*` (or
+    # ignored); the default regex accepts that convention.
+    allowedExceptionNameRegex: '_|(ignore|expected).*'
+  TooGenericExceptionThrown:
+    active: true
+
+naming:
+  active: true
+  MatchingDeclarationName:
+    active: false
+  FunctionNaming:
+    active: true
+  TopLevelPropertyNaming:
+    active: true
+  ConstructorParameterNaming:
+    active: true
+  PackageNaming:
+    active: true
+  VariableNaming:
+    active: true
+
+performance:
+  active: true
+  ArrayPrimitive:
+    active: true
+  ForEachOnRange:
+    active: true
+  SpreadOperator:
+    active: true
+
+potential-bugs:
+  active: true
+  UnsafeCallOnNullableType:
+    active: true
+  UnsafeCast:
+    active: true
+  ElseCaseInsteadOfExhaustiveWhen:
+    active: true
+  EqualsAlwaysReturnsTrueOrFalse:
+    active: true
+  CastNullableToNonNullableType:
+    active: true
+  Deprecation:
+    active: true
+
+style:
+  active: true
+  MaxLineLength:
+    active: false
+    maxLineLength: 100
+  WildcardImport:
+    active: false
+  UnusedImport:
+    active: false
+  TrailingWhitespace:
+    active: false
+  RedundantConstructorKeyword:
+    active: false
+  UnnecessaryBracesAroundTrailingLambda:
+    active: false
+  ExplicitCollectionElementAccessMethod:
+    active: false
+  StringShouldBeRawString:
+    active: false
+  ReturnCount:
+    active: true
+    # The pull loop has distinct fail/held/scope-gone exits, each holding the
+    # cursor at a different checkpoint; eight keeps those outcomes explicit.
+    max: 8
+    excludeGuardClauses: true
+  EqualsOnSignatureLine:
+    active: true
+  ForbiddenComment:
+    active: true
+    comments:
+      - value: 'FIXME:'
+        reason: 'Resolve the problem instead of leaving a FIXME marker.'
+      - value: 'STOPSHIP:'
+        reason: 'Resolve the problem before shipping.'
+      - value: 'TODO:'
+        reason: 'Resolve the task or track it in the issue tracker.'
+  MagicNumber:
+    active: true
+    excludes:
+      - '**/test/**'
+      - '**/commonTest/**'
+      - '**/jvmTest/**'
+      - '**/androidUnitTest/**'
+      - '**/androidInstrumentedTest/**'
+      - '**/androidHostTest/**'
+      - '**/examples/**'
+  UnusedParameter:
+    active: true
+  MayBeConstant:
+    active: true
+  ThrowsCount:
+    active: true
+  LoopWithTooManyJumpStatements:
+    active: true
+  UseAnyOrNoneInsteadOfFind:
+    active: true
+  UseIsNullOrEmpty:
+    active: true

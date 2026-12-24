@@ -1,0 +1,24 @@
+# Structural YAML validation for generated workflows. Style is owned by the
+# Pkl generator; key-duplicates is the check worth keeping.
+extends: default
+
+rules:
+  line-length: disable
+  truthy: disable
+  document-start: disable
+  comments: disable
+  comments-indentation: disable
+  braces: disable
+  brackets: disable
+  colons: disable
+  commas: disable
+  hyphens: disable
+  indentation: disable
+  new-line-at-end-of-file: disable
+  trailing-spaces: disable
+  empty-lines: disable
+  empty-values: disable
+  document-end: disable
+  octal-values: disable
+  key-duplicates:
+    level: error

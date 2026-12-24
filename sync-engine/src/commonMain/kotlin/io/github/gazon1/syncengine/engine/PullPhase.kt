@@ -87,14 +87,14 @@ public class PullPhase(
                     transport.pull(cursor, pageLimit)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (e: Exception) {
+                } catch (expectedException: Exception) {
                     // Fetch failure mutates no app state and advances no cursor.
                     return PullResult(
                         PullStatus.FAILED,
                         received,
                         applied,
                         pages,
-                        "pull-failure:${e.message ?: e::class.simpleName}",
+                        "pull-failure:${expectedException.message ?: expectedException::class.simpleName}",
                     )
                 }
 
@@ -156,17 +156,18 @@ public class PullPhase(
                     cursorStore.commit(checkpoint, nextCursor)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (e: Exception) {
+                } catch (expectedException: Exception) {
                     // Commit did not land. Events are applied; the cursor is not
                     // advanced, so a later cycle replays idempotently. A stale lease
                     // means the scope is gone.
-                    val stale = e.message?.contains("lease", ignoreCase = true) == true
+                    val stale =
+                        expectedException.message?.contains("lease", ignoreCase = true) == true
                     return PullResult(
                         if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                         received,
                         applied,
                         pages,
-                        "commit-failed:${e.message ?: e::class.simpleName}",
+                        "commit-failed:${expectedException.message ?: expectedException::class.simpleName}",
                     )
                 }
                 cursor = nextCursor

@@ -192,3 +192,7 @@ gradle-app.setting
 
 # Cache of project
 .gradletasknamecache
+
+### Python
+__pycache__/
+*.py[cod]
