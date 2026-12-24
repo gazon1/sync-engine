@@ -277,7 +277,8 @@ class PushPhaseTest {
         runTest {
             val storage = InMemoryStorage()
             val transport = InMemoryTransport()
-            seedPending(storage, "P1")
+            seedPending(storage, "P1", docId = "doc-1")
+            seedPending(storage, "P2", docId = "doc-2")
             transport.pushResult =
                 PushBatchResult(
                     listOf(
@@ -288,18 +289,17 @@ class PushPhaseTest {
 
             val summary = phase(storage, transport).run(testScope)
 
+            assertEquals(2, summary.processed)
             assertEquals(0, summary.accepted)
-            assertEquals(1, summary.retried)
+            assertEquals(2, summary.retried)
             assertEquals(0, summary.deadLettered)
-            val outcome =
-                storage.settleCalls
-                    .single()
-                    .outcomes
-                    .single()
-            assertTrue(outcome is PushOutcome.DeliveryUnknown)
-            assertEquals("P1", outcome.patchId)
+            val settle = storage.settleCalls.single()
+            assertEquals(listOf("P1", "P2"), settle.outcomes.map { it.patchId })
+            assertTrue(settle.outcomes.all { it is PushOutcome.DeliveryUnknown })
             assertTrue("P1" in storage.outbox)
+            assertTrue("P2" in storage.outbox)
             assertEquals(1, storage.outbox["P1"]!!.attempt)
+            assertEquals(1, storage.outbox["P2"]!!.attempt)
             assertTrue(storage.deadLetters.isEmpty())
         }
 
@@ -329,7 +329,7 @@ class PushPhaseTest {
         }
 
     @Test
-    fun partialResponseKeepsAcceptedOutcomeAndMarksMissingAsDeliveryUnknown() =
+    fun incompleteResponseInvalidatesWholeBatchAsDeliveryUnknown() =
         runTest {
             val storage = InMemoryStorage()
             val transport = InMemoryTransport()
@@ -339,19 +339,114 @@ class PushPhaseTest {
 
             val summary = phase(storage, transport).run(testScope)
 
+            assertEquals(2, summary.processed)
+            assertEquals(0, summary.accepted)
+            assertEquals(2, summary.retried)
+            assertEquals(0, summary.deadLettered)
+
+            val settle = storage.settleCalls.single()
+            assertEquals(listOf("P1", "P2"), settle.outcomes.map { it.patchId })
+            assertTrue(settle.outcomes.all { it is PushOutcome.DeliveryUnknown })
+            assertEquals(mapOf("P1" to "P1", "P2" to "P2"), settle.expectedMarkers)
+
+            assertTrue("P1" in storage.outbox)
+            assertTrue("P2" in storage.outbox)
+            assertEquals(1, storage.outbox["P1"]!!.attempt)
+            assertEquals(1, storage.outbox["P2"]!!.attempt)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals("P1", shadow.inFlightPatchId)
+            assertEquals(1L, shadow.confirmedVersion)
+            assertTrue(storage.deadLetters.isEmpty())
+        }
+
+    @Test
+    fun incompleteResponseHonorsRetryBudgetForEverySentPatch() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1", attempt = 2)
+            seedPending(storage, "P2", docId = "doc-2", attempt = 2)
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 5L)))
+
+            val summary = phase(storage, transport, maxAttempts = 3).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(0, summary.accepted)
+            assertEquals(0, summary.retried)
+            assertEquals(2, summary.deadLettered)
+            assertTrue(storage.settleCalls.isEmpty())
+            assertEquals(listOf("P1", "P2"), storage.deadLetters.map { it.operationId })
+            assertTrue(
+                storage.deadLetters.all {
+                    it.kind == DeadLetterKind.RETRY_BUDGET_EXHAUSTED
+                },
+            )
+            assertTrue("P1" !in storage.outbox)
+            assertTrue("P2" !in storage.outbox)
+        }
+
+    @Test
+    fun fullResponseKeepsPerPatchOutcomesIndependent() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            seedPending(storage, "P2", docId = "doc-2")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.RetryableFailure("P2", "busy"),
+                    ),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(2, summary.processed)
             assertEquals(1, summary.accepted)
             assertEquals(1, summary.retried)
+            assertEquals(0, summary.deadLettered)
             val settled =
                 storage.settleCalls
                     .single()
                     .outcomes
                     .associateBy { it.patchId }
-            assertTrue(settled.getValue("P1") is PushOutcome.Accepted)
-            val missing = settled.getValue("P2")
-            assertTrue(missing is PushOutcome.DeliveryUnknown)
-            assertEquals("missing-response", (missing as PushOutcome.DeliveryUnknown).reasonCode)
+            assertEquals(PushOutcome.Accepted("P1", 10L), settled.getValue("P1"))
+            assertEquals(PushOutcome.RetryableFailure("P2", "busy"), settled.getValue("P2"))
             assertTrue("P1" !in storage.outbox)
             assertTrue("P2" in storage.outbox)
             assertEquals(1, storage.outbox["P2"]!!.attempt)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(10L, shadow.confirmedVersion)
+        }
+
+    @Test
+    fun invalidPushResultConstructionFailurePreservesDeliveryUnknownForWholeBatch() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            seedPending(storage, "P2", docId = "doc-2")
+            transport.pushHandler = {
+                throw IllegalArgumentException(
+                    "push batch outcomes must not contain duplicate patch IDs: [P1, P1]",
+                )
+            }
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(0, summary.accepted)
+            assertEquals(2, summary.retried)
+            assertEquals(0, summary.deadLettered)
+            val settle = storage.settleCalls.single()
+            assertEquals(listOf("P1", "P2"), settle.outcomes.map { it.patchId })
+            assertTrue(settle.outcomes.all { it is PushOutcome.DeliveryUnknown })
+            assertTrue("P1" in storage.outbox)
+            assertTrue("P2" in storage.outbox)
+            assertEquals(1, storage.outbox["P1"]!!.attempt)
+            assertEquals(1, storage.outbox["P2"]!!.attempt)
+            assertTrue(storage.deadLetters.isEmpty())
         }
 }

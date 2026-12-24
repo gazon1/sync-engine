@@ -44,8 +44,10 @@ public object SyncPatchBuilder {
 
     /**
      * Coalesces pending [existing] operations with [incoming] operations for the
-     * same document. Later operations supersede earlier ones for the same field,
-     * preserving first-seen field order.
+     * same document. Replacing operations ([PatchOperation.Set] and
+     * [PatchOperation.Unset]) supersede earlier operations for the same field,
+     * while [PatchOperation.Append] and [PatchOperation.Remove] are preserved in
+     * order. Field order follows first appearance.
      *
      * This is only valid for work in the same scope and document identity, and only
      * while the in-flight guard is preserved by the caller/storage: an already-sent
@@ -55,11 +57,25 @@ public object SyncPatchBuilder {
         existing: List<PatchOperation>,
         incoming: List<PatchOperation>,
     ): List<PatchOperation> {
-        val byField = LinkedHashMap<String, PatchOperation>()
+        val byField = LinkedHashMap<String, MutableList<PatchOperation>>()
         for (op in existing + incoming) {
-            byField[op.field] = op
+            val operations = byField.getOrPut(op.field) { mutableListOf() }
+            when (op) {
+                is PatchOperation.Set,
+                is PatchOperation.Unset,
+                -> {
+                    operations.clear()
+                    operations += op
+                }
+
+                is PatchOperation.Append,
+                is PatchOperation.Remove,
+                -> {
+                    operations += op
+                }
+            }
         }
-        return byField.values.toList()
+        return byField.values.flatten()
     }
 
     /**

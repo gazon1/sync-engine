@@ -246,6 +246,111 @@ class SyncPatchBuilderTest {
     }
 
     @Test
+    fun coalescePreservesConsecutiveAppendOperationsInOrder() {
+        val existing = listOf(PatchOperation.Append("tags", listOf(SyncValue.Text("A"))))
+        val incoming = listOf(PatchOperation.Append("tags", listOf(SyncValue.Text("B"))))
+
+        val merged = SyncPatchBuilder.coalesceOperations(existing, incoming)
+
+        assertEquals(existing + incoming, merged)
+    }
+
+    @Test
+    fun coalescePreservesConsecutiveRemoveOperationsInOrder() {
+        val existing = listOf(PatchOperation.Remove("tags", listOf(SyncValue.Text("A"))))
+        val incoming = listOf(PatchOperation.Remove("tags", listOf(SyncValue.Text("B"))))
+
+        val merged = SyncPatchBuilder.coalesceOperations(existing, incoming)
+
+        assertEquals(existing + incoming, merged)
+    }
+
+    @Test
+    fun coalesceSetThenAppendKeepsBothOperationsInOrder() {
+        val set =
+            PatchOperation.Set(
+                "tags",
+                SyncValue.ArrayValue(listOf(SyncValue.Text("base"))),
+            )
+        val append = PatchOperation.Append("tags", listOf(SyncValue.Text("next")))
+
+        val merged = SyncPatchBuilder.coalesceOperations(listOf(set), listOf(append))
+
+        assertEquals(listOf(set, append), merged)
+    }
+
+    @Test
+    fun coalesceAppendThenSetDropsSupersededAppend() {
+        val append = PatchOperation.Append("tags", listOf(SyncValue.Text("old")))
+        val set =
+            PatchOperation.Set(
+                "tags",
+                SyncValue.ArrayValue(listOf(SyncValue.Text("new"))),
+            )
+
+        val merged = SyncPatchBuilder.coalesceOperations(listOf(append), listOf(set))
+
+        assertEquals(listOf(set), merged)
+    }
+
+    @Test
+    fun coalesceUnsetThenAppendKeepsBothOperationsInOrder() {
+        val unset = PatchOperation.Unset("tags")
+        val append = PatchOperation.Append("tags", listOf(SyncValue.Text("next")))
+
+        val merged = SyncPatchBuilder.coalesceOperations(listOf(unset), listOf(append))
+
+        assertEquals(listOf(unset, append), merged)
+    }
+
+    @Test
+    fun coalesceAppendThenUnsetDropsSupersededAppend() {
+        val append = PatchOperation.Append("tags", listOf(SyncValue.Text("old")))
+        val unset = PatchOperation.Unset("tags")
+
+        val merged = SyncPatchBuilder.coalesceOperations(listOf(append), listOf(unset))
+
+        assertEquals(listOf(unset), merged)
+    }
+
+    @Test
+    fun coalescePreservesPerFieldOrderAndFirstSeenFieldOrder() {
+        val existing =
+            listOf(
+                PatchOperation.Append("tags", listOf(SyncValue.Text("A"))),
+                PatchOperation.Set("title", SyncValue.Text("old")),
+                PatchOperation.Append("tags", listOf(SyncValue.Text("B"))),
+            )
+        val incoming =
+            listOf(
+                PatchOperation.Append("tags", listOf(SyncValue.Text("C"))),
+                PatchOperation.Set("title", SyncValue.Text("new")),
+            )
+
+        val merged = SyncPatchBuilder.coalesceOperations(existing, incoming)
+
+        val expected =
+            listOf(
+                PatchOperation.Append("tags", listOf(SyncValue.Text("A"))),
+                PatchOperation.Append("tags", listOf(SyncValue.Text("B"))),
+                PatchOperation.Append("tags", listOf(SyncValue.Text("C"))),
+                PatchOperation.Set("title", SyncValue.Text("new")),
+            )
+        assertEquals(expected, merged)
+    }
+
+    @Test
+    fun coalesceFoldsReplacingUnsetOperations() {
+        val merged =
+            SyncPatchBuilder.coalesceOperations(
+                existing = listOf(PatchOperation.Unset("tags")),
+                incoming = listOf(PatchOperation.Unset("tags")),
+            )
+
+        assertEquals(listOf(PatchOperation.Unset("tags")), merged)
+    }
+
+    @Test
     fun sameDocumentIdentityChecksTypeAndId() {
         assertTrue(SyncPatchBuilder.sameDocument("Task", "d1", "Task", "d1"))
         assertNotEquals(
