@@ -1,0 +1,326 @@
+# Sync Contract Specification
+
+- Status: Proposed for implementation
+- Issue: https://github.com/gazon1/sync-engine/issues/3
+- Source baseline: https://github.com/gazon1/sing/tree/1a8914b5bdeb5adb428a70e70c1113abdea68743
+- Governing decisions: SingularityApp #3747 and docs/decisions/2026-12-18-the-sync-core-is-two-modules.md
+- Parent extraction epic: https://github.com/gazon1/sing/issues/3744
+
+This is the normative v1 API/behavior specification. Implementation must not invent alternative semantics for scope, cursor safety, retry, shadow settlement, or transaction ownership.
+
+## 1. Modules and dependencies
+
+Exactly two production modules:
+
+\`\`\`text
+:sync-contract -> Kotlin stdlib (+ kotlinx.serialization only if required)
+:sync-engine   -> :sync-contract + kotlinx.coroutines
+
+SingularityApp:
+:core-database -> implements storage/cursor/HLC ports using the EXISTING Room database
+:shared        -> composes engine; owns app, transport and event-handler adapters
+\`\`\`
+
+No Room, Android, Compose, Koin, Supabase, HTTP client, AuthRepository, Sing model, AppError, app logger, or JsonElement in public contract. Android + JVM targets only. No new database, :sync-room, Supabase module, service locator, plugin framework, or third production module.
+
+Reusable fakes/scenarios belong in commonTest of the two modules, not a third production module. The existing :sync-testkit template scaffold is not part of the target architecture; its removal is repository cleanup and must not expand this spec-only issue.
+
+## 2. Package and conventions
+
+Public package prefix: io.github.gazon1.syncengine.contract. Keep explicit API. Contract methods doing I/O/waiting are suspend. No Flow dependency. Prefer immutable data classes/read-only collections. Reject blank identifiers, negative limits/timestamps where invalid, and duplicate operation IDs at boundaries.
+
+## 3. Scope and identity
+
+\`\`\`kotlin
+@Serializable
+public data class SyncScope(val ownerId: String, val profileId: String)
+
+@Serializable
+public data class SyncIdentity(val nodeId: String)
+
+public interface SyncScopeLease
+\`\`\`
+
+- SyncScope is a local persistence partition only, never an authorization credential.
+- Empty profileId account-scope meaning is resolved by Sing's adapter, not engine.
+- nodeId is stable consumer-provided HLC node identity; library does not generate/register it.
+- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through apply and cursor commit.
+- Server identity comes exclusively from authenticated transport session. No transport API accepts ownerId/profileId as authorization override; adapters must not serialize local owner/profile IDs as server identity.
+
+## 4. Generic document and lossless values
+
+\`\`\`kotlin
+@Serializable
+public data class SyncDocument(
+    val documentType: String,
+    val documentId: String,
+    val fields: Map<String, SyncValue>,
+)
+
+@Serializable
+public data class DocumentDescriptor(
+    val documentType: String,
+    val knownFields: Set<String>,
+    val writableFields: Set<String>,
+)
+
+@Serializable
+public sealed interface SyncValue {
+    @Serializable @SerialName("null") public data object Null : SyncValue
+    @Serializable @SerialName("text") public data class Text(val value: String) : SyncValue
+    @Serializable @SerialName("boolean") public data class BooleanValue(val value: Boolean) : SyncValue
+    @Serializable @SerialName("number") public data class Number(val raw: String) : SyncValue
+    @Serializable @SerialName("array") public data class ArrayValue(val values: List<SyncValue>) : SyncValue
+    @Serializable @SerialName("object") public data class ObjectValue(val fields: Map<String, SyncValue>) : SyncValue
+}
+\`\`\`
+
+Absent map key means missing field; SyncValue.Null means explicit null. Number.raw is validated canonical decimal text and must preserve precision (never round-trip through Double). Arrays/objects are recursive. Object key order is not semantically significant. JSON and Protobuf codecs map to this algebra; JsonElement is not public API.
+
+Preserve protocol operations as distinct types:
+
+\`\`\`kotlin
+@Serializable
+public sealed interface PatchOperation {
+    public val field: String
+    @Serializable public data class Set(override val field: String, val value: SyncValue) : PatchOperation
+    @Serializable public data class Unset(override val field: String) : PatchOperation
+    @Serializable public data class Append(override val field: String, val values: List<SyncValue>) : PatchOperation
+    @Serializable public data class Remove(override val field: String, val values: List<SyncValue>) : PatchOperation
+}
+\`\`\`
+
+Missing field is no operation; explicit null is Set(field, SyncValue.Null). Do not collapse SET/UNSET/APPEND/REMOVE into nullable values. DocumentDescriptor is consumer-provided. Sing's DocType registry, feature mappings, capabilities and field allowlists stay in Sing.
+
+## 5. HLC and clocks
+
+\`\`\`kotlin
+@Serializable
+public data class HlcTimestamp(
+    val physicalTimeMillis: Long,
+    val logicalCounter: Long,
+    val nodeId: String,
+)
+
+public interface HlcStore {
+    public suspend fun load(nodeId: String): HlcTimestamp?
+    public suspend fun save(timestamp: HlcTimestamp)
+}
+
+public interface WallClock {
+    public fun nowEpochMillis(): Long
+}
+
+public interface MonotonicClock {
+    public fun nowNanos(): Long
+}
+\`\`\`
+
+HLC physical time and persisted retry/creation timestamps use wall-clock epoch time. Elapsed duration, timeout budgets and in-process deadlines use monotonic time only. Never persist monotonic readings. Consumer supplies stable nodeId and HLC persistence; engine owns HLC ordering/merge algorithm. Sing OutboxService.monoNow currently reads epoch wall time: correct abstraction/name during extraction without changing persisted timestamp meaning.
+
+## 6. Patch, event, cursor and outcomes
+
+\`\`\`kotlin
+@Serializable
+public data class SyncPatch(
+    val patchId: String, val documentType: String, val documentId: String,
+    val baseVersion: Long?, val operations: List<PatchOperation>, val timestamp: HlcTimestamp,
+)
+
+@Serializable
+public data class SyncEvent(
+    val eventId: String, val documentType: String, val documentId: String,
+    val version: Long, val timestamp: HlcTimestamp, val operations: List<PatchOperation>,
+)
+
+@Serializable
+public data class SyncCursor(val value: String)
+
+@Serializable
+public data class PullPage(
+    val events: List<SyncEvent>, val nextCursor: SyncCursor?, val hasMore: Boolean,
+)
+
+@Serializable
+public data class SyncOutboxRecord(
+    val scope: SyncScope, val patch: SyncPatch,
+    val createdAtEpochMillis: Long, val attempt: Int,
+)
+
+@Serializable
+public data class SyncShadowRecord(
+    val scope: SyncScope, val documentType: String, val documentId: String,
+    val confirmedVersion: Long?, val confirmedFields: Map<String, SyncValue>,
+    val inFlightPatchId: String?,
+)
+
+@Serializable
+public enum class DeadLetterKind {
+    RETRY_BUDGET_EXHAUSTED, TERMINAL_OUTBOUND_REJECTION, UNREADABLE_INBOUND,
+}
+
+@Serializable
+public data class SyncDeadLetterRecord(
+    val scope: SyncScope, val operationId: String, val kind: DeadLetterKind,
+    val reasonCode: String, val createdAtEpochMillis: Long,
+)
+
+@Serializable
+public sealed interface PushOutcome {
+    public val patchId: String
+    @Serializable public data class Accepted(override val patchId: String, val serverVersion: Long?) : PushOutcome
+    @Serializable public data class Conflict(override val patchId: String, val serverVersion: Long?) : PushOutcome
+    @Serializable public data class TerminalRejected(override val patchId: String, val reasonCode: String) : PushOutcome
+    @Serializable public data class RetryableFailure(override val patchId: String, val reasonCode: String) : PushOutcome
+    @Serializable public data class DeliveryUnknown(override val patchId: String, val reasonCode: String) : PushOutcome
+}
+
+@Serializable
+public data class PushBatchResult(val outcomes: List<PushOutcome>)
+\`\`\`
+
+Push results are per patch. Conflict includes optimistic-concurrency/lost-race outcome and is not terminal rejection. DeliveryUnknown means request may have reached server; retry must preserve patchId. Missing, duplicate or unknown patch IDs in a response are protocol failures, never success. Dead-letter kinds remain distinct: retry-budget exhausted outbound is returnable under existing manual flow; terminal outbound rejection and unreadable inbound are not. Conflict must retain version/shadow information needed for reconciliation.
+
+## 7. Pull apply and cursor checkpoint
+
+\`\`\`kotlin
+public data class CursorCheckpoint(
+    val scope: SyncScope, val cursor: SyncCursor?, val lease: SyncScopeLease,
+)
+
+public sealed interface ApplyOutcome {
+    public data object Applied : ApplyOutcome
+    public data object Skipped : ApplyOutcome
+    public data object Superseded : ApplyOutcome
+    public data class RetryableFailure(val reasonCode: String) : ApplyOutcome
+    public data class Corrupt(val reasonCode: String) : ApplyOutcome
+    public data class Unsupported(val reasonCode: String) : ApplyOutcome
+    public data object ScopeGone : ApplyOutcome
+}
+\`\`\`
+
+Rules:
+1. Fetch does not mutate app state. Validate and apply events in server order.
+2. Commit only after every event covered by proposed cursor is Applied, Skipped or Superseded, and those outcomes have documented idempotency/supersession guarantees.
+3. RetryableFailure, Corrupt, Unsupported or ScopeGone holds cursor at last safe checkpoint. Never skip an unsafe event.
+4. Apply and cursor commit are separate operations. There is NO page-wide transaction across arbitrary event handlers and cursor persistence.
+5. Crash after apply but before commit causes replay; event application must be idempotent or detect prior application.
+6. Apply and commit validate the same scope incarnation lease. Stale cycles cannot mutate or advance cursor after profile deletion/recreation or account switch.
+7. hasMore causes another fetch from the newly committed cursor; never commit a cursor covering an unsafe/unprocessed suffix.
+
+## 8. Required ports
+
+\`\`\`kotlin
+public interface SyncScopeProvider {
+    public suspend fun currentScope(): SyncScope?
+}
+
+public interface SyncTransport {
+    public suspend fun push(patches: List<SyncPatch>): PushBatchResult
+    public suspend fun pull(cursor: SyncCursor?, limit: Int): PullPage
+}
+
+public interface SyncStorage {
+    public suspend fun enqueueWithShadow(outbox: SyncOutboxRecord, shadow: SyncShadowRecord)
+    public suspend fun claimOutbox(scope: SyncScope, limit: Int, nowEpochMillis: Long): List<SyncOutboxRecord>
+    public suspend fun settlePushOutcomes(
+        scope: SyncScope,
+        outcomes: List<PushOutcome>,
+        expectedInFlightPatchIds: Map<String, String>,
+    )
+    public suspend fun releaseClaims(scope: SyncScope, patchIds: Set<String>)
+    public suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
+    public suspend fun shelve(scope: SyncScope, record: SyncDeadLetterRecord)
+}
+
+public interface SyncCursorStore {
+    public suspend fun capture(scope: SyncScope): CursorCheckpoint?
+    public suspend fun commit(checkpoint: CursorCheckpoint, nextCursor: SyncCursor)
+}
+
+public interface SyncEventApplier {
+    public suspend fun apply(scope: SyncScope, lease: SyncScopeLease, event: SyncEvent): ApplyOutcome
+}
+
+public interface SyncDiagnostics {
+    public fun record(event: SyncDiagnosticEvent)
+}
+\`\`\`
+
+SyncDiagnosticEvent is a typed, payload-free event containing cycle/operation correlation IDs, stage, outcome, optional duration and stable reason code. Never include credentials, raw document payloads or personal data.
+
+Port ownership:
+- ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
+- Transport: app adapter uses authenticated session; no local owner ID authorization input; per-patch outcomes and opaque cursor.
+- Storage: persistence adapter owns scoped outbox/shadow/dead-letter.
+- CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
+- EventApplier: app delegates one event to existing per-document handlers.
+- HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
+- WallClock/MonotonicClock: consumer/platform provides distinct time sources.
+- Diagnostics: app receives typed non-sensitive stage/outcome events.
+
+## 9. Transaction and concurrency guarantees
+
+- enqueueWithShadow is ONE atomic storage operation and joins the consumer's existing UnitOfWork. Local entity mutation + outbox row + shadow marker commit or roll back together.
+- Sing core-database remains owner of same Room database/schema. No second DB or migration merely for extraction.
+- Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch.
+- Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
+- Claim release on cancellation/failure must not lose outbox operation or stable patch ID.
+- Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
+- Every push outcome settles independently; partial success is valid.
+- Do NOT add blanket stop-on-first-retry. Sing currently continues later independent batches after retryable outcomes. Stop only when explicit dependency/order says later work depends on failed work. V1 adds no generic dependency graph.
+- RetryableFailure and DeliveryUnknown preserve operation identity and retry budget.
+- Coalesce only pending work for same scope + document identity while preserving shadow diff and in-flight guard.
+- Scope deletion/switch is a barrier against old-scope apply, settlement and cursor commit.
+
+## 10. Sing source mapping: reuse, adapt, keep
+
+| Sing source (audited SHA above) | Extract/adapt to contract or engine | Remains in Sing |
+|---|---|---|
+| [SyncContract.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/SyncContract.kt) | Generic descriptor/value shape only | DocType, feature registry, capabilities, allowlists, app serialization |
+| [SyncPatchBuilder.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/SyncPatchBuilder.kt) | Generic patch/diff/shadow semantics | App field mapping and merge policy |
+| [SyncStateRepository.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/SyncStateRepository.kt) | Scope/cursor port semantics | Account/profile resolution, empty-profile semantics, DB entities/DAOs |
+| [HlcFactory.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/HlcFactory.kt) | HLC algorithm and persistence/clock ports | Device identity source/registration and platform adapter |
+| [OutboxService.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/OutboxService.kt) | Generic enqueue/coalescing | Room DAO, UnitOfWork wiring, app mapping |
+| [PushPhase.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/PushPhase.kt) | Batching, per-patch outcomes, retry, guarded settlement | Supabase RPC/wire mapping and persistence |
+| [PullPhase.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/PullPhase.kt) | Fetch/validate/apply/commit ordering | Sing handlers, app merge semantics, Room writes |
+| [SyncCoordinator.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/SyncCoordinator.kt) | Single-flight coordination/trigger coalescing | App lifecycle triggers, scheduler, account selection |
+| [SyncEngine.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/SyncEngine.kt) | Transport-independent cycle orchestration | App composition and app-specific policy |
+| [SyncDocumentWriter.kt](https://github.com/gazon1/sing/blob/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync/SyncDocumentWriter.kt) | Called through SyncEventApplier only | Writer, feature repositories/models |
+| [SyncApiClient and SyncProtocol](https://github.com/gazon1/sing/tree/1a8914b5bdeb5adb428a70e70c1113abdea68743/shared/src/commonMain/kotlin/com/singularity/todo/core/sync) | Narrow SyncTransport port and codec mapping | Supabase client/RPC/auth, connection probe, snapshots, remote config |
+| [Room sync entities/DAOs](https://github.com/gazon1/sing/tree/1a8914b5bdeb5adb428a70e70c1113abdea68743/core-database/src/commonMain/kotlin) | Implement SyncStorage, SyncCursorStore, HlcStore | Existing schema, migrations, transactions, liveness guards |
+
+Also keep in Sing: SyncRunner auth/session/settings, SyncRepositoryImpl and SyncDiModule composition, SyncBootstrapper, seed contributors/AppSeedComposition, device registration, auto-sync settings, UI and scheduling. Do not move these wholesale.
+
+## 11. Required tests
+
+Contract commonTest:
+- recursive values round-trip; explicit null differs from absent;
+- decimal precision preserved;
+- SET/UNSET/APPEND/REMOVE remain distinct;
+- invalid identifiers and duplicate IDs rejected.
+
+Engine commonTest, deterministic fakes/clocks and no sleeps:
+- stale in-flight response cannot confirm newer shadow;
+- same document ID in different scopes remains isolated;
+- partial push results settle independently;
+- DeliveryUnknown/retry preserve patch ID and retry budget;
+- three dead-letter categories remain distinct;
+- cancellation releases claims without losing work;
+- unsafe pull outcome holds cursor; safe outcomes permit commit;
+- crash after apply before commit replays idempotently;
+- old lease after scope deletion/recreation prevents apply/commit;
+- wall-clock jumps do not affect monotonic timeout; persisted timestamps use wall clock;
+- single-flight triggers coalesce and cycles never overlap.
+
+Sing retains real Room/SQL transaction tests, PostgreSQL/Supabase integration, profile lifecycle tests, and JSON/Protobuf scenario parity. Do not replace these with fakes or weaken assertions.
+
+## 12. Explicit exclusions
+
+No app document types, allowlists, merge policies, account/profile policy, auth, Supabase RPC, scheduler, backup format, generic dependency DAG, page-wide transaction, database/schema migration, profile snapshot/connection probe/remote config/device registry ports, or mandatory seed-source port. Seed planning remains app-owned unless a real second consumer proves generic engine seed orchestration is needed.
+
+JSON and Protobuf are codec/transport adapter concerns, not public contract types. Both must pass equivalent behavioral scenarios.
+
+## 13. #3 completion gate
+
+Reviewers verify: every public declaration matches this document; dependency graph is exactly section 1; forbidden types do not leak; transaction/lifecycle semantics are represented; source mapping guides mechanical extraction; no stronger atomicity is claimed; no production orchestration, persistence, transport adapter or behavior change is implemented in this spec-only issue.
