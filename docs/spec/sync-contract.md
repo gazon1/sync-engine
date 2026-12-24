@@ -131,8 +131,8 @@ public data class HlcTimestamp(
 ) : Comparable<HlcTimestamp>
 
 public interface HlcStore {
-    public suspend fun read(scope: SyncScope): HlcTimestamp?
-    public suspend fun write(scope: SyncScope, timestamp: HlcTimestamp)
+    public suspend fun read(): HlcTimestamp?
+    public suspend fun write(timestamp: HlcTimestamp)
 }
 
 public interface SyncDeviceIdProvider {
@@ -150,7 +150,7 @@ public interface SyncMonotonicMark
 
 - HLC ordering is lexicographic by physical time, logical counter and stable node ID, with a deterministic total ordering.
 - The stable node/device ID is supplied by the consumer; the engine must not invent an identity from an auth token or profile ID.
-- HLC state is persisted before an outbound patch relying on the new timestamp can be considered safely queued. Batch minting may persist the maximum timestamp once, before enqueueing the batch.
+- HLC state is installation/device-wide in the current Sing implementation, not scoped to a profile. Persist it before an outbound patch relying on the new timestamp can be considered safely queued. Batch minting may persist the maximum timestamp once, before enqueueing the batch.
 - Wall time is used for HLC physical time and persisted timestamps/retry deadlines. Monotonic time is used only for elapsed durations and in-process deadlines. Never persist a monotonic mark or compare it across process restarts.
 - Sing's current `OutboxService.monoNow` is actually epoch wall time. Extraction must correct the misleading abstraction/name without changing persisted timestamp semantics.
 - The exact Kotlin implementation may use `kotlin.time.Clock` and `TimeSource.Monotonic` internally; do not introduce kotlinx-datetime solely for this contract.
@@ -304,8 +304,14 @@ public sealed interface EventApplyResult {
 The following is the minimal v1 port surface. App-only operations are intentionally excluded; add them later only when an actual engine consumer requires them.
 
 ```kotlin
+@Serializable
+public data class SyncScopeSnapshot(
+    public val scope: SyncScope,
+    public val lease: SyncScopeLease,
+)
+
 public interface SyncScopeProvider {
-    public suspend fun currentScope(): SyncScope?
+    public suspend fun currentScope(): SyncScopeSnapshot?
 }
 
 public interface SyncTransport {
@@ -314,14 +320,24 @@ public interface SyncTransport {
 }
 
 public interface SyncStorage {
-    public suspend fun enqueueWithShadow(outbox: OutboxRecord, shadow: ShadowRecord)
-    public suspend fun claimOutbox(scope: SyncScope, claimId: String, limit: Int): List<OutboxRecord>
+    public suspend fun enqueueWithShadow(
+        outbox: OutboxRecord,
+        shadow: ShadowRecord,
+        lease: SyncScopeLease,
+    )
+    public suspend fun claimOutbox(
+        scope: SyncScope,
+        lease: SyncScopeLease,
+        claimId: String,
+        limit: Int,
+    ): List<OutboxRecord>
     public suspend fun settlePatch(
         scope: SyncScope,
+        lease: SyncScopeLease,
         patchId: String,
         outcome: PushOutcome,
     ): PatchSettlement
-    public suspend fun releaseClaim(scope: SyncScope, claimId: String)
+    public suspend fun releaseClaim(scope: SyncScope, lease: SyncScopeLease, claimId: String)
     public suspend fun loadShadow(scope: SyncScope, identity: SyncIdentity): ShadowRecord?
     public suspend fun loadConfirmedShadows(
         scope: SyncScope,
@@ -329,6 +345,7 @@ public interface SyncStorage {
     ): List<ShadowRecord>
     public suspend fun shelve(
         record: OutboxRecord,
+        lease: SyncScopeLease,
         kind: DeadLetterKind,
         reasonCode: String,
         returnable: Boolean,
@@ -357,8 +374,8 @@ public interface SyncEventApplier {
 }
 
 public interface HlcStore {
-    public suspend fun read(scope: SyncScope): HlcTimestamp?
-    public suspend fun write(scope: SyncScope, timestamp: HlcTimestamp)
+    public suspend fun read(): HlcTimestamp?
+    public suspend fun write(timestamp: HlcTimestamp)
 }
 
 public interface SyncDiagnostics {
@@ -385,20 +402,20 @@ Port ownership and guarantees:
 | `SyncStorage` | Sing `:core-database` adapter over existing Room tables | `enqueueWithShadow` is one atomic operation and MUST join the caller's existing UnitOfWork/DB transaction. Claim and settlement are scope- and patch-identity-guarded. |
 | `SyncCursorStore` | Sing `:core-database` adapter | Captures cursor + current incarnation lease; commit is conditional on that same incarnation still being live. |
 | `SyncEventApplier` | Sing app's per-document handler registry | Applies one generic event to app models/repositories and returns an explicit typed result. Handlers remain in Sing. |
-| `HlcStore` | Sing `:core-database` adapter (or existing durable store) | Reads/writes per-scope HLC; writes must never move persisted HLC backwards. |
+| `HlcStore` | Sing device-level durable store adapter (currently DataStore) | Reads/writes the installation-wide HLC; writes must never move persisted HLC backwards. |
 | `SyncDeviceIdProvider` | Sing device metadata adapter | Supplies one stable node ID for this installation; not derived from credentials. |
 | `SyncTimeSource` | Platform-neutral injected clock adapter | Separates epoch wall time from monotonic elapsed time. |
 | `SyncDiagnostics` | Sing logging/telemetry adapter | Structured, low-cardinality diagnostics; MUST NOT include credentials, raw document payloads or secrets. |
 
 ### 4.1 Atomic enqueue and transaction ownership
 
-`enqueueWithShadow(outbox, shadow)` MUST persist both records or neither. It is designed to be called from the same application UnitOfWork that mutates the local entity. The Room adapter MUST participate in that already-open transaction; it must not start an unrelated transaction/connection that could commit independently.
+`enqueueWithShadow(outbox, shadow, lease)` MUST persist both records or neither and MUST reject a stale lease. It is designed to be called from the same application UnitOfWork that mutates the local entity. The Room adapter MUST participate in that already-open transaction; it must not start an unrelated transaction/connection that could commit independently.
 
 This preserves the invariant: a local entity mutation cannot commit without its matching outbox/shadow state, and an in-flight shadow cannot exist without its matching outbox row. The contract does not require the reusable engine to own the application's entity transaction.
 
 ### 4.2 Settlement is guarded, not globally transactional
 
-Settlement MUST compare the response's patch ID with the currently stored in-flight marker before promoting confirmed shadow state or clearing the marker. A stale response is a no-op for a newer marker.
+Claim, settlement, release and shelving MUST validate the supplied scope lease before writing. Shelving MUST move the outbox record to the appropriate dead-letter category and clear only the matching in-flight marker in one adapter transaction. Settlement MUST compare the response's patch ID with the currently stored in-flight marker before promoting confirmed shadow state or clearing the marker. A stale response is a no-op for a newer marker.
 
 Do not silently strengthen the extraction into a new cross-table/page transaction. If later work makes outbox deletion and shadow promotion atomic in one Room transaction, track it as a separate crash-consistency change with dedicated tests; it is not a prerequisite for matching current behavior.
 
