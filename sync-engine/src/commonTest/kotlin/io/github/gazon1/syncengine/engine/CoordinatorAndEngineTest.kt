@@ -5,8 +5,10 @@ import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
 import io.github.gazon1.syncengine.contract.SyncCursor
+import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
+import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -369,5 +371,79 @@ class SyncEngineTest {
                 listOf(listOf("P1"), listOf("P2")),
                 transport.pushCalls.map { call -> call.map { it.patchId } },
             )
+        }
+
+    @Test
+    fun diagnosticsFailureDoesNotChangeSuccessfulCycleResult() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            transport.pullPages.add(PullPage(emptyList(), null, false))
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            var recordCalls = 0
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent) {
+                        recordCalls++
+                        throw IllegalStateException("diagnostics failed")
+                    }
+                }
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val result = engine.requestSync()
+
+            assertTrue(result is SyncCycleResult.Ran)
+            val ran = result as SyncCycleResult.Ran
+            assertNotNull(ran.push)
+            assertNotNull(ran.pull)
+            assertEquals(PullStatus.COMMITTED, ran.pull.status)
+            assertEquals(1, recordCalls)
+            assertEquals(1, transport.pullCalls.size)
+        }
+
+    @Test
+    fun diagnosticsFailureDoesNotMaskEngineFailure() =
+        runTest {
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1"))
+            storage.seedShadow(shadowRecord(inFlightPatchId = "P1"))
+            val transport = InMemoryTransport()
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            val primaryFailure = IllegalStateException("settlement failed")
+            storage.settleException = primaryFailure
+            var recordCalls = 0
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent) {
+                        recordCalls++
+                        throw IllegalStateException("diagnostics failed")
+                    }
+                }
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val thrown =
+                assertFailsWith<IllegalStateException> {
+                    engine.requestSync()
+                }
+
+            assertTrue(thrown === primaryFailure)
+            assertEquals(0, recordCalls)
+            assertTrue("P1" in storage.outbox)
+            assertTrue(storage.releaseCalls.isNotEmpty())
         }
 }

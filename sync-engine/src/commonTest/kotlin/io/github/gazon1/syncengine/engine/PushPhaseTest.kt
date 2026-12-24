@@ -3,6 +3,8 @@ package io.github.gazon1.syncengine.engine
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
+import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
+import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -19,7 +21,8 @@ class PushPhaseTest {
         transport: InMemoryTransport,
         maxAttempts: Int = 5,
         clock: MutableWallClock = MutableWallClock(),
-    ) = PushPhase(transport, storage, clock, maxAttempts = maxAttempts)
+        diagnostics: SyncDiagnostics? = null,
+    ) = PushPhase(transport, storage, clock, diagnostics = diagnostics, maxAttempts = maxAttempts)
 
     private fun seedPending(
         storage: InMemoryStorage,
@@ -531,5 +534,62 @@ class PushPhaseTest {
             assertEquals(listOf(releaseFailure), error.suppressedExceptions)
             assertTrue(storage.releaseCalls.any { "P1" in it.second })
             assertTrue("P1" in storage.outbox)
+        }
+
+    @Test
+    fun diagnosticsFailureDoesNotChangeSuccessfulPushResult() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            var recordCalls = 0
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent) {
+                        recordCalls++
+                        throw IllegalStateException("diagnostics failed")
+                    }
+                }
+
+            val summary = phase(storage, transport, diagnostics = diagnostics).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(1, summary.accepted)
+            assertEquals(0, summary.retried)
+            assertEquals(0, summary.deadLettered)
+            assertEquals(1, recordCalls)
+            assertEquals(1, transport.pushCalls.size)
+            assertEquals(1, storage.settleCalls.size)
+            assertTrue("P1" !in storage.outbox)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(10L, shadow.confirmedVersion)
+            assertTrue(storage.releaseCalls.isNotEmpty())
+        }
+
+    @Test
+    fun diagnosticsFailureDoesNotMaskPushFailure() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            val primaryFailure = IllegalStateException("settlement failed")
+            storage.settleException = primaryFailure
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent): Unit =
+                        throw IllegalStateException("diagnostics failed")
+                }
+
+            val thrown =
+                assertFailsWith<IllegalStateException> {
+                    phase(storage, transport, diagnostics = diagnostics).run(testScope)
+                }
+
+            assertTrue(thrown === primaryFailure)
+            assertTrue("P1" in storage.outbox)
+            assertTrue(storage.releaseCalls.isNotEmpty())
         }
 }

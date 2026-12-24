@@ -19,7 +19,8 @@ class PullPhaseTest {
         applier: InMemoryApplier,
         storage: InMemoryStorage = InMemoryStorage(),
         clock: MutableWallClock = MutableWallClock(),
-    ) = PullPhase(transport, store, applier, storage, clock)
+        maxPages: Int = 100,
+    ) = PullPhase(transport, store, applier, storage, clock, maxPages = maxPages)
 
     private fun page(
         vararg events: io.github.gazon1.syncengine.contract.SyncEvent,
@@ -234,5 +235,53 @@ class PullPhaseTest {
             assertEquals(1, transport.pullCalls.size)
             assertEquals(0, store.commitCount)
             assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
+    fun repeatedCursorWithHasMoreHoldsWithoutApplyingCommittingOrRefetching() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c0", hasMore = true))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("invalid-page:no-cursor-progress", result.reasonCode)
+            assertEquals(0, result.applied)
+            assertEquals(1, result.pages)
+            assertTrue(applier.calls.isEmpty())
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(
+                "c0",
+                transport.pullCalls
+                    .single()
+                    .first!!
+                    .value,
+            )
+        }
+
+    @Test
+    fun pageLimitExhaustionWithHasMoreReturnsHeldButKeepsCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+
+            val result = phase(transport, store, applier, maxPages = 1).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("page-limit-reached", result.reasonCode)
+            assertEquals(1, result.pages)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
         }
 }

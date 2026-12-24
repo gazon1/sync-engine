@@ -23,7 +23,10 @@ public enum class PullStatus {
     /** Every event in the processed prefix was safe and the cursor committed. */
     COMMITTED,
 
-    /** The cursor was held at the last safe checkpoint; an event was unsafe or commit failed. */
+    /**
+     * The cursor was held at the last safe checkpoint; a page was invalid, unsafe,
+     * continued beyond the page limit, or commit failed.
+     */
     HELD,
 
     /** The scope/lease is gone (deleted/recreated or switched); no apply or commit is allowed. */
@@ -107,6 +110,16 @@ public class PullPhase(
                 )
             }
 
+            if (page.hasMore && page.nextCursor == cursor) {
+                return PullResult(
+                    PullStatus.HELD,
+                    received,
+                    applied,
+                    pages,
+                    "invalid-page:no-cursor-progress",
+                )
+            }
+
             val stop = applyPage(scope, lease, page.events) { applied++ }
             if (stop != null) {
                 val unsafe = stop.outcome
@@ -160,6 +173,15 @@ public class PullPhase(
             }
 
             if (!page.hasMore) break
+            if (pages == maxPages) {
+                return PullResult(
+                    PullStatus.HELD,
+                    received,
+                    applied,
+                    pages,
+                    "page-limit-reached",
+                )
+            }
         }
 
         return PullResult(PullStatus.COMMITTED, received, applied, pages)

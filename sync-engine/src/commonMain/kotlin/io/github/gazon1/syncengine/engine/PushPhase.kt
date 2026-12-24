@@ -4,6 +4,9 @@ import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
 import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
+import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
+import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
+import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncStorage
@@ -131,15 +134,19 @@ public class PushPhase(
                 storage.shelve(scope, deadLetter)
             }
 
-            diagnostics?.record(
-                io.github.gazon1.syncengine.contract.SyncDiagnosticEvent(
-                    cycleId = null,
-                    operationId = null,
-                    stage = io.github.gazon1.syncengine.contract.SyncDiagnosticStage.PUSH,
-                    outcome = io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome.SUCCEEDED,
-                    reasonCode = null,
-                ),
-            )
+            try {
+                diagnostics?.record(
+                    SyncDiagnosticEvent(
+                        cycleId = null,
+                        operationId = null,
+                        stage = SyncDiagnosticStage.PUSH,
+                        outcome = SyncDiagnosticOutcome.SUCCEEDED,
+                        reasonCode = null,
+                    ),
+                )
+            } catch (_: Throwable) {
+                // Diagnostic observers cannot affect the push result.
+            }
 
             return PushSummary(
                 processed = claimed.size,

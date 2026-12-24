@@ -63,20 +63,24 @@ public class SyncEngine(
                 null
             }
 
-        diagnostics?.record(
-            SyncDiagnosticEvent(
-                cycleId = null,
-                operationId = null,
-                stage = SyncDiagnosticStage.CYCLE,
-                outcome =
-                    if (ran) {
-                        SyncDiagnosticOutcome.SUCCEEDED
-                    } else {
-                        SyncDiagnosticOutcome.SKIPPED
-                    },
-                durationNanos = durationNanos,
-            ),
-        )
+        try {
+            diagnostics?.record(
+                SyncDiagnosticEvent(
+                    cycleId = null,
+                    operationId = null,
+                    stage = SyncDiagnosticStage.CYCLE,
+                    outcome =
+                        if (ran) {
+                            SyncDiagnosticOutcome.SUCCEEDED
+                        } else {
+                            SyncDiagnosticOutcome.SKIPPED
+                        },
+                    durationNanos = durationNanos,
+                ),
+            )
+        } catch (_: Throwable) {
+            // Diagnostic observers cannot affect the cycle result.
+        }
 
         return if (ran) {
             SyncCycleResult.Ran(pushSummary, pullResult, durationNanos)

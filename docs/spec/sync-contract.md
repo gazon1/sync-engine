@@ -207,6 +207,8 @@ Rules:
 5. Crash after apply but before commit causes replay; event application must be idempotent or detect prior application.
 6. Apply and commit validate the same scope incarnation lease. Stale cycles cannot mutate or advance cursor after profile deletion/recreation or account switch.
 7. hasMore causes another fetch from the newly committed cursor; never commit a cursor covering an unsafe/unprocessed suffix.
+8. A page with hasMore == true must provide a nextCursor different from the cursor used to request it. A null nextCursor invalidates the page without applying or committing; a repeated cursor is no progress and holds the last committed cursor without applying or committing.
+9. Reaching the per-cycle page bound while hasMore is still true holds the last safely committed cursor with a stable page-limit reason; it never reports COMMITTED and does not fetch again in that cycle.
 
 ## 8. Required ports
 
@@ -248,6 +250,8 @@ public interface SyncDiagnostics {
 \`\`\`
 
 SyncDiagnosticEvent is a typed, payload-free event containing cycle/operation correlation IDs, stage, outcome, optional duration and stable reason code. Never include credentials, raw document payloads or personal data.
+
+SyncDiagnostics.record is observational: an exception from a diagnostics observer must not change push, pull or cycle results, trigger recursive reporting, or mask transport, storage, settlement or cancellation failures.
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
