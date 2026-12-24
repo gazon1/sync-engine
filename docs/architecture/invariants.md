@@ -1,35 +1,42 @@
 # Behavioral invariants
 
-These are design constraints, not optional implementation preferences. Any change that affects one must identify the impact and add a deterministic test.
+These are design constraints, not optional preferences. Any change affecting one must identify the impact and add a deterministic test.
 
 ## Apply and cursor safety
 
 1. Fetching remote data must not mutate local application state.
-2. The cursor/checkpoint advances only after the corresponding batch has been safely applied.
-3. If validation or apply fails, the cursor remains at the last safely committed position.
-4. If local entity changes and sync metadata must be atomic for a consumer, the persistence port must expose that transaction boundary explicitly.
+2. Events are validated and applied in server order.
+3. Cursor advances only after every event covered by the proposed cursor has a safe outcome.
+4. Apply and cursor commit are separate; do not claim a page-wide transaction across handlers and cursor persistence.
+5. Crash after apply and before commit causes replay; replay must be idempotent.
+6. Apply and cursor commit validate the same scope-incarnation/liveness lease.
+7. Corrupt, unsupported, retryable or scope-gone outcomes hold cursor; never skip an unsafe event.
 
 ## Identity and delivery
 
-5. Retrying an operation preserves its stable identity.
-6. Ambiguous delivery is distinct from definitive rejection. A timeout after sending is not proof that the remote side rejected the operation.
-7. Partial batch results are represented per operation; a batch-level success must not hide individual failures.
-8. Coalescing may combine equivalent pending work only when it preserves the externally observable result and operation identity requirements.
+8. Scope identifies a local persistence partition, not server authorization. Server identity comes from the authenticated transport session.
+9. Retry preserves stable operation identity.
+10. Ambiguous delivery differs from definitive rejection; timeout after send is not proof of rejection.
+11. Partial batch results are per operation; batch success cannot hide individual failures.
+12. Missing, duplicate or unknown patch results are protocol failures, never success.
+13. A stale in-flight response cannot overwrite or confirm a newer local mutation.
 
-## Ordering and concurrency
+## Transactions and ordering
 
-9. Ordered work stops at the first result that requires retry when later work depends on it.
-10. A stale in-flight response must not overwrite a newer local mutation.
-11. Cancellation must not be reported as successful commit.
-12. Scope/profile isolation is explicit: work from one scope must never be applied to another.
+14. Local entity mutation, outbox enqueue and shadow marker share the consumer UnitOfWork transaction.
+15. Enqueue plus shadow marker is one atomic storage operation.
+16. Ordered work stops at retry only when later work explicitly depends on it. No blanket stop-on-first-retry.
+17. Cancellation is not successful commit and must not lose claimed work.
+18. Old-incarnation work cannot mutate a recreated scope.
 
 ## Recovery and observability
 
-13. Restart/recovery behavior is deterministic and tested at phase boundaries.
-14. Terminal failure and retry-budget exhaustion remain distinguishable from transient retry.
-15. Diagnostics expose outcomes and provenance without logging credentials or sensitive payloads.
+19. Restart/recovery is deterministic and tested at phase boundaries.
+20. Retry-budget exhaustion, terminal rejection and unreadable inbound remain distinct.
+21. Diagnostics expose outcomes/provenance without credentials or sensitive payloads.
+22. Wall clock is for persisted timestamps/HLC; monotonic clock is for elapsed duration/deadlines.
 
 ## Compatibility
 
-16. Extraction from SingularityApp is behavior-preserving. Protocol formats, persisted state, migration behavior, and existing lifecycle semantics are not changed merely to make the library API cleaner.
-17. JSON and Protobuf paths must continue to satisfy the same behavioral scenarios when both are used by a consumer.
+23. Extraction is behavior-preserving. Protocol formats, persisted state, migration behavior and lifecycle semantics do not change merely to make the API cleaner.
+24. JSON and Protobuf paths satisfy the same behavioral scenarios when both are used.
