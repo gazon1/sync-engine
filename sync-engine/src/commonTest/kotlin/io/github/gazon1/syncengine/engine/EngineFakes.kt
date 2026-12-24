@@ -43,6 +43,8 @@ internal class InMemoryStorage : SyncStorage {
     val releaseCalls = mutableListOf<Pair<SyncScope, Set<String>>>()
     val shelveCalls = mutableListOf<SyncDeadLetterRecord>()
     val guardedSkips = mutableListOf<String>()
+    var settleException: Throwable? = null
+    var releaseException: Throwable? = null
 
     fun shadowKey(
         scope: SyncScope,
@@ -84,6 +86,7 @@ internal class InMemoryStorage : SyncStorage {
         expectedInFlightPatchIds: Map<String, String>,
     ) {
         settleCalls += SettleCall(scope, outcomes, expectedInFlightPatchIds)
+        settleException?.let { throw it }
 
         for (outcome in outcomes) {
             val patchId = outcome.patchId
@@ -161,6 +164,7 @@ internal class InMemoryStorage : SyncStorage {
         patchIds: Set<String>,
     ) {
         releaseCalls += scope to patchIds
+        releaseException?.let { throw it }
         patchIds.forEach { claimed.remove(it) }
     }
 

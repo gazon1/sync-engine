@@ -3,12 +3,14 @@ package io.github.gazon1.syncengine.engine
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class PushPhaseTest {
@@ -448,5 +450,86 @@ class PushPhaseTest {
             assertEquals(1, storage.outbox["P1"]!!.attempt)
             assertEquals(1, storage.outbox["P2"]!!.attempt)
             assertTrue(storage.deadLetters.isEmpty())
+        }
+
+    @Test
+    fun cleanupFailureAfterSuccessfulPushPropagatesAndPreservesSettlement() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            val releaseFailure = IllegalStateException("release failed")
+            storage.releaseException = releaseFailure
+
+            val thrown =
+                assertFailsWith<IllegalStateException> {
+                    phase(storage, transport).run(testScope)
+                }
+
+            assertTrue(thrown === releaseFailure)
+            val settle = storage.settleCalls.single()
+            assertEquals(listOf("P1"), settle.outcomes.map { it.patchId })
+            assertTrue("P1" in storage.releaseCalls.single().second)
+            assertTrue("P1" !in storage.outbox)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(10L, shadow.confirmedVersion)
+            assertTrue(storage.deadLetters.isEmpty())
+        }
+
+    @Test
+    fun cleanupFailureAfterPrimaryFailureIsSuppressedAndDoesNotReplacePrimaryCause() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            val primaryFailure = IllegalStateException("settlement failed")
+            val releaseFailure = IllegalStateException("release failed")
+            storage.settleException = primaryFailure
+            storage.releaseException = releaseFailure
+
+            val thrown =
+                assertFailsWith<IllegalStateException> {
+                    phase(storage, transport).run(testScope)
+                }
+
+            assertTrue(thrown === primaryFailure)
+            assertEquals(listOf(releaseFailure), thrown.suppressedExceptions)
+            assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertTrue("P1" in storage.outbox)
+        }
+
+    @Test
+    fun cleanupFailureDuringCancellationPreservesCancellationAndSuppressedCause() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            transport.pushGate = CompletableDeferred()
+            val releaseFailure = IllegalStateException("release failed")
+            storage.releaseException = releaseFailure
+            val observed = CompletableDeferred<Throwable>()
+
+            val job =
+                launch {
+                    try {
+                        phase(storage, transport).run(testScope)
+                    } catch (error: Throwable) {
+                        observed.complete(error)
+                    }
+                }
+            runCurrent()
+            assertTrue("P1" in storage.claimed)
+
+            job.cancel()
+            job.join()
+
+            val error = observed.await()
+            assertTrue(error is CancellationException)
+            assertEquals(listOf(releaseFailure), error.suppressedExceptions)
+            assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertTrue("P1" in storage.outbox)
         }
 }

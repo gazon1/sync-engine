@@ -61,6 +61,7 @@ public class PushPhase(
         var accepted = 0
         var retried = 0
         var deadLettered = 0
+        var failure: Throwable? = null
 
         try {
             val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch })
@@ -147,12 +148,31 @@ public class PushPhase(
                 deadLettered = deadLettered,
                 releasedClaims = 0,
             )
+        } catch (error: Throwable) {
+            failure = error
+            throw error
         } finally {
             // Claim cleanup must survive cancellation and must not lose work. Release
             // is idempotent in the adapter: rows already settled, deferred or shelved
             // are unaffected; rows still claimed go back to the queue.
+            var cleanupFailure: Throwable? = null
             withContext(NonCancellable) {
-                runCatching { storage.releaseClaims(scope, patchIds.toSet()) }
+                try {
+                    storage.releaseClaims(scope, patchIds.toSet())
+                } catch (error: Throwable) {
+                    cleanupFailure = error
+                }
+            }
+            val cleanup = cleanupFailure
+            if (cleanup != null) {
+                val primaryFailure = failure
+                if (primaryFailure != null) {
+                    if (primaryFailure !== cleanup) {
+                        primaryFailure.addSuppressed(cleanup)
+                    }
+                } else {
+                    throw cleanup
+                }
             }
         }
     }
