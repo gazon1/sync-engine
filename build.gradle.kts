@@ -9,6 +9,8 @@ plugins {
     alias(libs.plugins.kover)
 }
 
+group = "io.github.gazon1.syncengine.aggregator"
+
 dependencies {
     kover(project(":sync-contract"))
     kover(project(":sync-engine"))

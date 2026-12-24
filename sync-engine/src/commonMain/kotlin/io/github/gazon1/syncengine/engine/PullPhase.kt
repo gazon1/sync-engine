@@ -1,0 +1,207 @@
+package io.github.gazon1.syncengine.engine
+
+import io.github.gazon1.syncengine.contract.ApplyOutcome
+import io.github.gazon1.syncengine.contract.DeadLetterKind
+import io.github.gazon1.syncengine.contract.PullPage
+import io.github.gazon1.syncengine.contract.SyncCursor
+import io.github.gazon1.syncengine.contract.SyncCursorStore
+import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
+import io.github.gazon1.syncengine.contract.SyncEvent
+import io.github.gazon1.syncengine.contract.SyncEventApplier
+import io.github.gazon1.syncengine.contract.SyncScope
+import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncStorage
+import io.github.gazon1.syncengine.contract.SyncTransport
+import io.github.gazon1.syncengine.contract.WallClock
+import kotlinx.coroutines.CancellationException
+
+/** Maximum pull pages per cycle to avoid an unbounded loop on a busy feed. */
+public const val DEFAULT_PULL_PAGE_LIMIT: Int = 100
+
+/** Outcome status of a pull phase. */
+public enum class PullStatus {
+    /** Every event in the processed prefix was safe and the cursor committed. */
+    COMMITTED,
+
+    /** The cursor was held at the last safe checkpoint; an event was unsafe or commit failed. */
+    HELD,
+
+    /** The scope/lease is gone (deleted/recreated or switched); no apply or commit is allowed. */
+    SCOPE_GONE,
+
+    /** The fetch failed before any commit; the cursor did not advance. */
+    FAILED,
+}
+
+/** Result of one pull phase run. */
+public data class PullResult(
+    val status: PullStatus,
+    val received: Int,
+    val applied: Int,
+    val pages: Int,
+    val reasonCode: String? = null,
+)
+
+/**
+ * Transport-independent pull phase: fetch a bounded page, validate/apply events in
+ * server order through [SyncEventApplier], and commit the cursor only after every event
+ * covered by the proposed cursor has a safe outcome.
+ *
+ * Apply and commit are separate; there is no page-wide transaction over arbitrary
+ * handlers. A crash after apply but before commit replays the same events, so the
+ * applier must be idempotent. Both apply and commit validate the captured scope
+ * incarnation lease.
+ */
+public class PullPhase(
+    private val transport: SyncTransport,
+    private val cursorStore: SyncCursorStore,
+    private val applier: SyncEventApplier,
+    private val storage: SyncStorage,
+    private val wallClock: WallClock,
+    private val pageLimit: Int = DEFAULT_PULL_PAGE_LIMIT,
+    private val maxPages: Int = 100,
+) {
+    /**
+     * Runs one pull cycle for [scope]. The lease is the captured checkpoint lease;
+     * [externalLease] is not required because the checkpoint carries the live lease.
+     */
+    public suspend fun run(scope: SyncScope): PullResult {
+        val checkpoint =
+            cursorStore.capture(scope)
+                ?: return PullResult(PullStatus.SCOPE_GONE, 0, 0, 0, "no-live-lease")
+
+        val lease: SyncScopeLease = checkpoint.lease
+        var cursor: SyncCursor? = checkpoint.cursor
+        var received = 0
+        var applied = 0
+        var pages = 0
+
+        while (pages < maxPages) {
+            pages++
+
+            val page: PullPage =
+                try {
+                    transport.pull(cursor, pageLimit)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (e: Exception) {
+                    // Fetch failure mutates no app state and advances no cursor.
+                    return PullResult(
+                        PullStatus.FAILED,
+                        received,
+                        applied,
+                        pages,
+                        "pull-failure:${e.message ?: e::class.simpleName}",
+                    )
+                }
+
+            received += page.events.size
+
+            val stop = applyPage(scope, lease, page.events) { applied++ }
+            if (stop != null) {
+                val unsafe = stop.outcome
+                // Unsafe event: cursor holds at the last committed checkpoint. The
+                // safe events earlier in this page were applied but not committed;
+                // they replay idempotently on the next pull.
+                if (unsafe is ApplyOutcome.Corrupt) {
+                    storage.shelve(
+                        scope,
+                        SyncDeadLetterRecord(
+                            scope = scope,
+                            operationId = stop.event.eventId,
+                            kind = DeadLetterKind.UNREADABLE_INBOUND,
+                            reasonCode = unsafe.reasonCode,
+                            createdAtEpochMillis = wallClock.nowEpochMillis(),
+                        ),
+                    )
+                }
+                val status =
+                    if (unsafe is ApplyOutcome.ScopeGone) {
+                        PullStatus.SCOPE_GONE
+                    } else {
+                        PullStatus.HELD
+                    }
+                return PullResult(status, received, applied, pages, reasonOf(unsafe))
+            }
+
+            val nextCursor = page.nextCursor
+            if (nextCursor != null) {
+                try {
+                    // Conditional commit against the same captured lease. Reusing the
+                    // original checkpoint means a scope deletion/recreation mid-cycle
+                    // makes the lease stale and the commit is rejected by the store.
+                    cursorStore.commit(checkpoint, nextCursor)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (e: Exception) {
+                    // Commit did not land. Events are applied; the cursor is not
+                    // advanced, so a later cycle replays idempotently. A stale lease
+                    // means the scope is gone.
+                    val stale = e.message?.contains("lease", ignoreCase = true) == true
+                    return PullResult(
+                        if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
+                        received,
+                        applied,
+                        pages,
+                        "commit-failed:${e.message ?: e::class.simpleName}",
+                    )
+                }
+                cursor = nextCursor
+            }
+
+            if (!page.hasMore) break
+        }
+
+        return PullResult(PullStatus.COMMITTED, received, applied, pages)
+    }
+
+    /** The first event that could not be safely applied, paired with its outcome. */
+    private data class UnsafeStop(
+        val event: SyncEvent,
+        val outcome: ApplyOutcome,
+    )
+
+    /**
+     * Applies [events] in order. Returns the first unsafe event/outcome, or null when
+     * every event is Applied/Skipped/Superseded. [onSafe] is invoked for each safe event.
+     */
+    private suspend fun applyPage(
+        scope: SyncScope,
+        lease: SyncScopeLease,
+        events: List<SyncEvent>,
+        onSafe: () -> Unit,
+    ): UnsafeStop? {
+        for (event in events) {
+            val outcome = applier.apply(scope, lease, event)
+            when (outcome) {
+                ApplyOutcome.Applied,
+                ApplyOutcome.Skipped,
+                ApplyOutcome.Superseded,
+                -> onSafe()
+
+                ApplyOutcome.ScopeGone,
+                is ApplyOutcome.RetryableFailure,
+                is ApplyOutcome.Corrupt,
+                is ApplyOutcome.Unsupported,
+                -> return UnsafeStop(event, outcome)
+            }
+        }
+        return null
+    }
+
+    private fun reasonOf(outcome: ApplyOutcome): String =
+        when (outcome) {
+            is ApplyOutcome.RetryableFailure -> outcome.reasonCode
+
+            is ApplyOutcome.Corrupt -> outcome.reasonCode
+
+            is ApplyOutcome.Unsupported -> outcome.reasonCode
+
+            ApplyOutcome.ScopeGone -> "scope-gone"
+
+            ApplyOutcome.Applied,
+            ApplyOutcome.Skipped,
+            ApplyOutcome.Superseded,
+            -> "safe"
+        }
+}

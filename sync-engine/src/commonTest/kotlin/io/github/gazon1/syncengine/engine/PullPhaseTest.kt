@@ -1,0 +1,186 @@
+package io.github.gazon1.syncengine.engine
+
+import io.github.gazon1.syncengine.contract.ApplyOutcome
+import io.github.gazon1.syncengine.contract.DeadLetterKind
+import io.github.gazon1.syncengine.contract.PullPage
+import io.github.gazon1.syncengine.contract.SyncCursor
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class PullPhaseTest {
+    private val lease1 = TestLease("incarnation-1")
+    private val lease2 = TestLease("incarnation-2")
+
+    private fun phase(
+        transport: InMemoryTransport,
+        store: InMemoryCursorStore,
+        applier: InMemoryApplier,
+        storage: InMemoryStorage = InMemoryStorage(),
+        clock: MutableWallClock = MutableWallClock(),
+    ) = PullPhase(transport, store, applier, storage, clock)
+
+    private fun page(
+        vararg events: io.github.gazon1.syncengine.contract.SyncEvent,
+        next: String? = "c1",
+        hasMore: Boolean = true,
+    ) = PullPage(events.toList(), next?.let { SyncCursor(it) }, hasMore)
+
+    @Test
+    fun safeEventsCommitCursorAndHasMoreFetchesFromNewCursor() = runTest {
+        val transport = InMemoryTransport()
+        val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+        val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+
+        val e1 = testEvent("e1")
+        val e2 = testEvent("e2")
+        transport.pullPages.add(page(e1, next = "c1", hasMore = true))
+        transport.pullPages.add(page(e2, next = "c2", hasMore = false))
+
+        val result = phase(transport, store, applier).run(testScope)
+
+        assertEquals(PullStatus.COMMITTED, result.status)
+        assertEquals(2, result.received)
+        assertEquals(2, result.applied)
+        assertEquals(2, result.pages)
+        val cursors = transport.pullCalls.map { it.first!!.value to it.second }
+        assertEquals(listOf("c0" to 100, "c1" to 100), cursors)
+        assertEquals(SyncCursor("c2"), store.committed)
+        assertEquals(2, store.commitCount)
+        assertTrue(applier.calls.all { it.lease == lease1 })
+        assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+    }
+
+    @Test
+    fun corruptEventHoldsCursorAndShelvesUnreadableInboundDeadLetter() = runTest {
+        val transport = InMemoryTransport()
+        val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+        val storage = InMemoryStorage()
+        val applier = InMemoryApplier()
+        applier.behavior = { _, _, event ->
+            if (event.eventId == "bad") {
+                ApplyOutcome.Corrupt("undecodable")
+            } else {
+                ApplyOutcome.Applied
+            }
+        }
+
+        transport.pullPages.add(
+            page(testEvent("e1"), testEvent("bad"), testEvent("e3"), next = "c1"),
+        )
+
+        val result = phase(transport, store, applier, storage).run(testScope)
+
+        assertEquals(PullStatus.HELD, result.status)
+        assertEquals(3, result.received)
+        assertEquals(1, result.applied)
+        assertEquals(0, store.commitCount)
+        assertEquals(SyncCursor("c0"), store.committed)
+        assertEquals(listOf("c0"), transport.pullCalls.map { it.first!!.value })
+
+        val dead = storage.deadLetters.single()
+        assertEquals(DeadLetterKind.UNREADABLE_INBOUND, dead.kind)
+        assertEquals("bad", dead.operationId)
+    }
+
+    @Test
+    fun retryableAndUnsupportedOutcomesHoldCursorWithoutDeadLetter() = runTest {
+        for (unsafe in listOf(
+            ApplyOutcome.RetryableFailure("busy"),
+            ApplyOutcome.Unsupported("future-version"),
+        )) {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val storage = InMemoryStorage()
+            val applier = InMemoryApplier()
+            applier.behavior = { _, _, _ -> unsafe }
+            transport.pullPages.add(page(testEvent("e1"), next = "c1"))
+
+            val result = phase(transport, store, applier, storage).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status, "expected hold for $unsafe")
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertTrue(
+                storage.deadLetters.isEmpty(),
+                "retryable/unsupported are not inbound dead letters",
+            )
+        }
+    }
+
+    @Test
+    fun staleLeaseDuringApplyReturnsScopeGoneAndDoesNotCommit() = runTest {
+        val transport = InMemoryTransport()
+        val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+        val applier = InMemoryApplier(checkLease = true, liveLease = lease1)
+        applier.onApply = { applier.liveLease = lease2 }
+        transport.pullPages.add(page(testEvent("e1"), next = "c1"))
+
+        val result = phase(transport, store, applier).run(testScope)
+
+        assertEquals(PullStatus.SCOPE_GONE, result.status)
+        assertEquals(0, store.commitCount)
+        assertEquals(SyncCursor("c0"), store.committed)
+    }
+
+    @Test
+    fun staleLeaseAtCommitIsRejectedAndCursorDoesNotAdvance() = runTest {
+        val transport = InMemoryTransport()
+        val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+        val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+        // Scope is deleted/recreated after apply but before the conditional commit.
+        applier.onApply = { store.liveLease = lease2 }
+        transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+
+        val result = phase(transport, store, applier).run(testScope)
+
+        assertEquals(PullStatus.SCOPE_GONE, result.status)
+        assertEquals(SyncCursor("c0"), store.committed)
+        assertEquals(1, store.staleRejections)
+    }
+
+    @Test
+    fun noLiveLeaseAtCaptureReturnsScopeGone() = runTest {
+        val transport = InMemoryTransport()
+        val store = InMemoryCursorStore(liveLease = null)
+        val applier = InMemoryApplier()
+
+        val result = phase(transport, store, applier).run(testScope)
+
+        assertEquals(PullStatus.SCOPE_GONE, result.status)
+        assertEquals(0, result.received)
+        assertEquals(0, store.commitCount)
+    }
+
+    @Test
+    fun crashAfterApplyBeforeCommitReplaysIdempotentlyThenCommits() = runTest {
+        val transport = InMemoryTransport()
+        val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+        val applier = InMemoryApplier(outcome = ApplyOutcome.Applied, idempotent = true)
+        val storage = InMemoryStorage()
+        val clock = MutableWallClock()
+
+        val events = listOf(testEvent("e1"), testEvent("e2"))
+        transport.pullPages.add(PullPage(events, SyncCursor("c1"), false))
+
+        // First run: events apply, but the cursor commit fails (crash before commit).
+        store.commitThrows = RuntimeException("disk full")
+        val first = phase(transport, store, applier, storage, clock).run(testScope)
+        assertEquals(PullStatus.HELD, first.status)
+        assertEquals(SyncCursor("c0"), store.committed)
+        assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+
+        // Recover: commit works; the same page is re-fetched and re-applied (replay).
+        store.commitThrows = null
+        transport.pullPages.add(PullPage(events, SyncCursor("c1"), false))
+
+        val second = phase(transport, store, applier, storage, clock).run(testScope)
+        assertEquals(PullStatus.COMMITTED, second.status)
+        assertEquals(SyncCursor("c1"), store.committed)
+
+        // Events were delivered twice, but the idempotent applier applied each once.
+        assertEquals(listOf("e1", "e2", "e1", "e2"), applier.calls.map { it.event.eventId })
+        assertEquals(setOf("e1", "e2"), applier.appliedEventIds)
+    }
+}

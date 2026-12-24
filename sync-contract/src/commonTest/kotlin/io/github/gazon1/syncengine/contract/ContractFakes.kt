@@ -1,0 +1,126 @@
+package io.github.gazon1.syncengine.contract
+
+internal data class TestLease(
+    val incarnation: String,
+) : SyncScopeLease
+
+internal data class ApplyCall(
+    val scope: SyncScope,
+    val lease: SyncScopeLease,
+    val event: SyncEvent,
+)
+
+internal class RecordingStorage : SyncStorage {
+    val enqueueCalls: MutableList<Pair<SyncOutboxRecord, SyncShadowRecord>> = mutableListOf()
+    val settleCalls: MutableList<Triple<SyncScope, List<PushOutcome>, Map<String, String>>> =
+        mutableListOf()
+    val releaseCalls: MutableList<Pair<SyncScope, Set<String>>> = mutableListOf()
+    val shelveCalls: MutableList<Pair<SyncScope, SyncDeadLetterRecord>> = mutableListOf()
+
+    var claimResult: List<SyncOutboxRecord> = emptyList()
+    var loadShadowResult: SyncShadowRecord? = null
+
+    override suspend fun enqueueWithShadow(
+        outbox: SyncOutboxRecord,
+        shadow: SyncShadowRecord,
+    ) {
+        enqueueCalls += outbox to shadow
+    }
+
+    override suspend fun claimOutbox(
+        scope: SyncScope,
+        limit: Int,
+        nowEpochMillis: Long,
+    ): List<SyncOutboxRecord> = claimResult
+
+    override suspend fun settlePushOutcomes(
+        scope: SyncScope,
+        outcomes: List<PushOutcome>,
+        expectedInFlightPatchIds: Map<String, String>,
+    ) {
+        settleCalls += Triple(scope, outcomes, expectedInFlightPatchIds)
+    }
+
+    override suspend fun releaseClaims(
+        scope: SyncScope,
+        patchIds: Set<String>,
+    ) {
+        releaseCalls += scope to patchIds
+    }
+
+    override suspend fun loadShadow(
+        scope: SyncScope,
+        documentType: String,
+        documentId: String,
+    ): SyncShadowRecord? = loadShadowResult
+
+    override suspend fun shelve(
+        scope: SyncScope,
+        record: SyncDeadLetterRecord,
+    ) {
+        shelveCalls += scope to record
+    }
+}
+
+internal class FakeCursorStore(
+    var liveLease: SyncScopeLease? = null,
+    initialCursor: SyncCursor? = null,
+) : SyncCursorStore {
+    var committed: SyncCursor? = initialCursor
+        private set
+    var commitAttempts: Int = 0
+        private set
+    var staleRejections: Int = 0
+        private set
+    var captureCount: Int = 0
+        private set
+
+    override suspend fun capture(scope: SyncScope): CursorCheckpoint? {
+        captureCount++
+        val lease = liveLease ?: return null
+        return CursorCheckpoint(scope, committed, lease)
+    }
+
+    override suspend fun commit(
+        checkpoint: CursorCheckpoint,
+        nextCursor: SyncCursor,
+    ) {
+        commitAttempts++
+        val live = liveLease
+        if (live == null || checkpoint.lease != live) {
+            staleRejections++
+            throw StaleLeaseException("checkpoint lease is no longer the live scope lease")
+        }
+        committed = nextCursor
+    }
+}
+
+internal class StaleLeaseException(
+    message: String,
+) : RuntimeException(message)
+
+internal class RecordingApplier(
+    var liveLease: SyncScopeLease? = null,
+    private val outcome: ApplyOutcome = ApplyOutcome.Applied,
+) : SyncEventApplier {
+    val applyCalls: MutableList<ApplyCall> = mutableListOf()
+    var lastLease: SyncScopeLease? = null
+        private set
+    var lastScope: SyncScope? = null
+        private set
+
+    override suspend fun apply(
+        scope: SyncScope,
+        lease: SyncScopeLease,
+        event: SyncEvent,
+    ): ApplyOutcome {
+        lastLease = lease
+        lastScope = scope
+        applyCalls += ApplyCall(scope, lease, event)
+        val live = liveLease
+        if (live != null && lease != live) {
+            return ApplyOutcome.ScopeGone
+        }
+        return outcome
+    }
+}

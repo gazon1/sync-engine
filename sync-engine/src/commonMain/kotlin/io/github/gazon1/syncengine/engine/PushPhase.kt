@@ -1,0 +1,191 @@
+package io.github.gazon1.syncengine.engine
+
+import io.github.gazon1.syncengine.contract.DeadLetterKind
+import io.github.gazon1.syncengine.contract.PushBatchResult
+import io.github.gazon1.syncengine.contract.PushOutcome
+import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
+import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import io.github.gazon1.syncengine.contract.SyncScope
+import io.github.gazon1.syncengine.contract.SyncStorage
+import io.github.gazon1.syncengine.contract.SyncTransport
+import io.github.gazon1.syncengine.contract.WallClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+/** Default maximum outbound attempts before a retryable failure is dead-lettered. */
+public const val DEFAULT_MAX_ATTEMPTS: Int = 5
+
+/** Default claim/push batch size. */
+public const val DEFAULT_PUSH_BATCH_LIMIT: Int = 100
+
+/** Summary of one push phase run, for tests and diagnostics. */
+public data class PushSummary(
+    val processed: Int,
+    val accepted: Int,
+    val retried: Int,
+    val deadLettered: Int,
+    val releasedClaims: Int,
+)
+
+/**
+ * Transport-independent push phase: claim pending outbox rows, send one batch,
+ * settle per-patch outcomes with the in-flight guard, preserve retry identity and
+ * budget, distinguish dead-letter kinds, and always release claims on exit.
+ *
+ * Concrete Supabase/RPC mapping, Room DAOs and auth stay in the consuming app; this
+ * phase talks only to [SyncTransport] and [SyncStorage].
+ */
+public class PushPhase(
+    private val transport: SyncTransport,
+    private val storage: SyncStorage,
+    private val wallClock: WallClock,
+    private val diagnostics: SyncDiagnostics? = null,
+    private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
+    private val batchLimit: Int = DEFAULT_PUSH_BATCH_LIMIT,
+) {
+    /**
+     * Runs one push cycle for [scope]. Returns a summary. Cancellation releases the
+     * claimed rows and rethrows [CancellationException].
+     */
+    public suspend fun run(scope: SyncScope): PushSummary {
+        val now = wallClock.nowEpochMillis()
+        val claimed = storage.claimOutbox(scope, batchLimit, now)
+        if (claimed.isEmpty()) {
+            return PushSummary(0, 0, 0, 0, 0)
+        }
+
+        val patchIds = claimed.map { it.patch.patchId }
+        val expectedMarkers: Map<String, String> = patchIds.associateWith { it }
+
+        var accepted = 0
+        var retried = 0
+        var deadLettered = 0
+
+        try {
+            val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch })
+
+            val byId = outcomes.associateBy { it.patchId }
+            val settleable = mutableListOf<PushOutcome>()
+            val deadLetters = mutableListOf<SyncDeadLetterRecord>()
+            val timestamp = wallClock.nowEpochMillis()
+
+            for (record in claimed) {
+                val patchId = record.patch.patchId
+                val outcome = byId[patchId]
+                val resolved = outcome ?: PushOutcome.DeliveryUnknown(patchId, "missing-response")
+
+                when (resolved) {
+                    is PushOutcome.Accepted -> {
+                        accepted++
+                        settleable += resolved
+                    }
+
+                    is PushOutcome.Conflict -> {
+                        // Lost optimistic-concurrency race: not a terminal rejection.
+                        settleable += resolved
+                    }
+
+                    is PushOutcome.TerminalRejected -> {
+                        deadLettered++
+                        deadLetters +=
+                            SyncDeadLetterRecord(
+                                scope = scope,
+                                operationId = patchId,
+                                kind = DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
+                                reasonCode = resolved.reasonCode,
+                                createdAtEpochMillis = timestamp,
+                            )
+                    }
+
+                    is PushOutcome.RetryableFailure,
+                    is PushOutcome.DeliveryUnknown,
+                    -> {
+                        val reasonCode =
+                            (resolved as? PushOutcome.RetryableFailure)?.reasonCode
+                                ?: (resolved as PushOutcome.DeliveryUnknown).reasonCode
+                        val nextAttempt = record.attempt + 1
+                        if (nextAttempt >= maxAttempts) {
+                            deadLettered++
+                            deadLetters +=
+                                SyncDeadLetterRecord(
+                                    scope = scope,
+                                    operationId = patchId,
+                                    kind = DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
+                                    reasonCode = reasonCode,
+                                    createdAtEpochMillis = timestamp,
+                                )
+                        } else {
+                            retried++
+                            settleable += resolved
+                        }
+                    }
+                }
+            }
+
+            if (settleable.isNotEmpty()) {
+                storage.settlePushOutcomes(scope, settleable, expectedMarkers)
+            }
+            for (deadLetter in deadLetters) {
+                storage.shelve(scope, deadLetter)
+            }
+
+            diagnostics?.record(
+                io.github.gazon1.syncengine.contract.SyncDiagnosticEvent(
+                    cycleId = null,
+                    operationId = null,
+                    stage = io.github.gazon1.syncengine.contract.SyncDiagnosticStage.PUSH,
+                    outcome = io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome.SUCCEEDED,
+                    reasonCode = null,
+                ),
+            )
+
+            return PushSummary(
+                processed = claimed.size,
+                accepted = accepted,
+                retried = retried,
+                deadLettered = deadLettered,
+                releasedClaims = 0,
+            )
+        } finally {
+            // Claim cleanup must survive cancellation and must not lose work. Release
+            // is idempotent in the adapter: rows already settled, deferred or shelved
+            // are unaffected; rows still claimed go back to the queue.
+            withContext(NonCancellable) {
+                runCatching { storage.releaseClaims(scope, patchIds.toSet()) }
+            }
+        }
+    }
+
+    private suspend fun obtainOutcomes(
+        patchIds: List<String>,
+        patches: List<io.github.gazon1.syncengine.contract.SyncPatch>,
+    ): List<PushOutcome> {
+        val result: PushBatchResult =
+            try {
+                transport.push(patches)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                // Ambiguous/protocol failure: the request may have reached the server.
+                // Never collapse to success or definitive rejection; preserve patch ids.
+                return patchIds.map {
+                    PushOutcome.DeliveryUnknown(
+                        it,
+                        "transport-failure:${e.message ?: e::class.simpleName}",
+                    )
+                }
+            }
+
+        val sent = patchIds.toSet()
+        val known = result.outcomes.filter { it.patchId in sent }
+        val knownIds = known.map { it.patchId }.toSet()
+        val missing =
+            patchIds.filter { it !in knownIds }.map {
+                PushOutcome.DeliveryUnknown(it, "missing-response")
+            }
+        // Outcomes for patch ids we never sent are a protocol failure and are not
+        // settled. Duplicate ids are already rejected by PushBatchResult construction.
+        return known + missing
+    }
+}

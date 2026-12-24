@@ -1,0 +1,213 @@
+package io.github.gazon1.syncengine.engine
+
+import io.github.gazon1.syncengine.contract.DeadLetterKind
+import io.github.gazon1.syncengine.contract.PushBatchResult
+import io.github.gazon1.syncengine.contract.PushOutcome
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class PushPhaseTest {
+    private fun phase(
+        storage: InMemoryStorage,
+        transport: InMemoryTransport,
+        maxAttempts: Int = 5,
+        clock: MutableWallClock = MutableWallClock(),
+    ) = PushPhase(transport, storage, clock, maxAttempts = maxAttempts)
+
+    private fun seedPending(
+        storage: InMemoryStorage,
+        patchId: String,
+        scope: io.github.gazon1.syncengine.contract.SyncScope = testScope,
+        docId: String = "doc-1",
+        attempt: Int = 0,
+        inFlight: String? = patchId,
+    ) {
+        storage.seedOutbox(
+            outboxRecord(patchId, scope = scope, documentId = docId, attempt = attempt),
+        )
+        storage.seedShadow(
+            shadowRecord(
+                scope = scope,
+                documentId = docId,
+                inFlightPatchId = inFlight,
+            ),
+        )
+    }
+
+    @Test
+    fun partialBatchOutcomesSettleIndependentlyAndPreservePatchIds() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P1", docId = "doc-1")
+        seedPending(storage, "P2", docId = "doc-2")
+        seedPending(storage, "P3", docId = "doc-3")
+
+        transport.pushResult = PushBatchResult(
+            listOf(
+                PushOutcome.Accepted("P1", 10L),
+                PushOutcome.RetryableFailure("P2", "busy"),
+                PushOutcome.DeliveryUnknown("P3", "timeout"),
+            ),
+        )
+
+        val summary = phase(storage, transport).run(testScope)
+
+        assertEquals(3, summary.processed)
+        assertEquals(1, summary.accepted)
+        assertEquals(2, summary.retried)
+        assertEquals(0, summary.deadLettered)
+
+        assertEquals(1, storage.settleCalls.size)
+        val settled = storage.settleCalls.single().outcomes
+        assertEquals(
+            listOf("P1", "P2", "P3"),
+            settled.map { it.patchId },
+        )
+        val expectedMarkers = mapOf("P1" to "P1", "P2" to "P2", "P3" to "P3")
+        assertEquals(expectedMarkers, storage.settleCalls.single().expectedMarkers)
+
+        // Accepted patch removed; retryable/unknown preserved with incremented attempts.
+        assertTrue("P1" !in storage.outbox)
+        assertTrue("P2" in storage.outbox)
+        assertTrue("P3" in storage.outbox)
+        assertEquals(1, storage.outbox["P2"]!!.attempt)
+        assertEquals(1, storage.outbox["P3"]!!.attempt)
+        assertTrue(storage.deadLetters.isEmpty())
+
+        // Claims are released as a safety net for the whole batch.
+        assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "P2", "P3")) })
+    }
+
+    @Test
+    fun deliveryUnknownFromTransportExceptionPreservesIdAndIsNotSuccessOrRejection() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P1")
+        transport.pushException = RuntimeException("timeout after send")
+
+        val summary = phase(storage, transport).run(testScope)
+
+        assertEquals(1, summary.processed)
+        assertEquals(0, summary.accepted)
+        assertEquals(1, summary.retried)
+        assertEquals(0, summary.deadLettered)
+
+        assertEquals(listOf(listOf("P1")), transport.pushCalls.map { it.map { p -> p.patchId } })
+        val outcome = storage.settleCalls.single().outcomes.single()
+        assertTrue(outcome is PushOutcome.DeliveryUnknown)
+        assertEquals("P1", outcome.patchId)
+        assertTrue("P1" in storage.outbox)
+        assertEquals(1, storage.outbox["P1"]!!.attempt)
+        assertTrue(storage.deadLetters.isEmpty())
+    }
+
+    @Test
+    fun retryBudgetExhaustionDeadLettersAsReturnableRetryKind() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P4", attempt = 2)
+        transport.pushResult = PushBatchResult(
+            listOf(PushOutcome.RetryableFailure("P4", "busy")),
+        )
+
+        val summary = phase(storage, transport, maxAttempts = 3).run(testScope)
+
+        assertEquals(1, summary.deadLettered)
+        assertTrue(storage.settleCalls.isEmpty())
+        val dead = storage.deadLetters.single()
+        assertEquals("P4", dead.operationId)
+        assertEquals(DeadLetterKind.RETRY_BUDGET_EXHAUSTED, dead.kind)
+        assertTrue("P4" !in storage.outbox)
+    }
+
+    @Test
+    fun terminalRejectionDeadLettersAsNonReturnableKind() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P5")
+        transport.pushResult = PushBatchResult(
+            listOf(PushOutcome.TerminalRejected("P5", "too_old")),
+        )
+
+        val summary = phase(storage, transport).run(testScope)
+
+        assertEquals(1, summary.deadLettered)
+        assertTrue(storage.settleCalls.isEmpty())
+        val dead = storage.deadLetters.single()
+        assertEquals("P5", dead.operationId)
+        assertEquals(DeadLetterKind.TERMINAL_OUTBOUND_REJECTION, dead.kind)
+        assertEquals("too_old", dead.reasonCode)
+        assertTrue("P5" !in storage.outbox)
+    }
+
+    @Test
+    fun staleInFlightResponseCannotConfirmNewerShadow() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P1", docId = "doc-1")
+
+        transport.pushHandler = {
+            // A newer local mutation P2 supersedes P1 while the request is in flight.
+            val key = storage.shadowKey(testScope, "Task", "doc-1")
+            val current = storage.shadows[key]!!
+            storage.shadows[key] = current.copy(inFlightPatchId = "P2")
+            PushBatchResult(listOf(PushOutcome.Accepted("P1", 99L)))
+        }
+
+        phase(storage, transport).run(testScope)
+
+        // The stale P1 settlement was guarded and did not touch the shadow.
+        assertTrue("P1" in storage.guardedSkips)
+        val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+        assertEquals("P2", shadow.inFlightPatchId)
+        assertEquals(1L, shadow.confirmedVersion)
+    }
+
+    @Test
+    fun sameDocumentIdInDifferentScopesIsIsolated() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P1", scope = testScope, docId = "shared-doc")
+        seedPending(storage, "PX", scope = otherScope, docId = "shared-doc")
+
+        transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 1L)))
+
+        phase(storage, transport).run(testScope)
+
+        // Only the active scope's patch was claimed and sent.
+        assertEquals(listOf(listOf("P1")), transport.pushCalls.map { it.map { p -> p.patchId } })
+        // Other scope's outbox and shadow are untouched.
+        assertTrue("PX" in storage.outbox)
+        val otherShadow = storage.shadows[storage.shadowKey(otherScope, "Task", "shared-doc")]
+        assertEquals("PX", otherShadow!!.inFlightPatchId)
+        assertTrue(storage.releaseCalls.all { it.first == testScope })
+    }
+
+    @Test
+    fun cancellationReleasesClaimsWithoutLosingOutboxWork() = runTest {
+        val storage = InMemoryStorage()
+        val transport = InMemoryTransport()
+        seedPending(storage, "P1", docId = "doc-1")
+        seedPending(storage, "P2", docId = "doc-2")
+        transport.pushGate = CompletableDeferred()
+
+        val job = launch { phase(storage, transport).run(testScope) }
+        runCurrent()
+        // Push is suspended at the gate with P1/P2 claimed.
+        assertTrue("P1" in storage.claimed)
+        assertTrue("P2" in storage.claimed)
+
+        job.cancel()
+        job.join()
+
+        // Claims released, outbox rows preserved for a later retry.
+        assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "P2")) })
+        assertTrue("P1" in storage.outbox)
+        assertTrue("P2" in storage.outbox)
+    }
+}
