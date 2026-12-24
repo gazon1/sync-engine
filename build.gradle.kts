@@ -20,7 +20,6 @@ dependencies {
 
 subprojects {
     apply(plugin = "com.diffplug.spotless")
-    apply(plugin = "org.jetbrains.kotlinx.kover")
     configure<com.diffplug.gradle.spotless.SpotlessExtension> {
         kotlin {
             target("src/**/*.kt")
