@@ -1,22 +1,18 @@
 pluginManagement {
     repositories {
-        gradlePluginPortal()
+        google()
         mavenCentral()
+        gradlePluginPortal()
     }
 }
 
 dependencyResolutionManagement {
     repositories {
+        google()
         mavenCentral()
     }
 }
 
-rootProject.name = "kotlin-kmp-library"
+rootProject.name = "sync-engine"
 
-includeBuild("build-logic")
-
-include(
-    ":docs",
-    ":lib",
-    ":examples",
-)
+include(":sync-contract", ":sync-engine", ":sync-testkit", ":examples", ":docs")

@@ -1,26 +1,60 @@
-# Kotlin Multiplatform Library Template
+# Sync Engine
 
-[![Build Status](https://img.shields.io/github/actions/workflow/status/kpavlov/gradle-kotlin-kmp-library-template/build.yml?branch=main)](https://github.com/kpavlov/gradle-kotlin-kmp-library-template/actions)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Kotlin](https://img.shields.io/badge/kotlin-2.3-blue.svg?logo=kotlin)](https://kotlinlang.org)
-[![Target JVM](https://img.shields.io/badge/Target%20JDK-17-green.svg)](https://jdk.java.net/17/)
+Reusable Kotlin Multiplatform synchronization engine for **Android and JVM**.
 
-Template for creating Kotlin Multiplatform libraries with testing, code quality, and documentation tooling.
+> **Status: foundation in progress.** This repository currently contains project structure and build infrastructure. It is not yet a production-ready synchronization library. Public contracts and runtime behavior will be introduced incrementally, with tests and documented invariants.
 
-## Quick Start
+## Goals
 
-```bash
-git clone <your-repo> && cd <your-repo>
-./gradlew build
+- Extract reusable synchronization mechanics from SingularityApp without importing application-specific behavior.
+- Keep the core portable across Android and JVM.
+- Make synchronization outcomes, retries, ordering, and recovery observable and testable.
+- Preserve existing behavior during extraction; do not redesign the synchronization algorithm as part of a mechanical move.
+
+## Modules
+
+| Module | Responsibility |
+| --- | --- |
+| `:sync-contract` | Public types and ports: transport, persistence, clock, outcomes, and policy boundaries. No Android, Room, networking client, DI, or application models. |
+| `:sync-engine` | Platform-independent orchestration and synchronization state machine. Depends on the contract, not on a concrete database or transport. |
+| `:sync-testkit` | Deterministic fakes and reusable contract/concurrency test scenarios for consumers. |
+| `:examples` | Small JVM usage examples, separate from production modules. |
+| `:docs` | Aggregated API documentation and architecture material. |
+
+A Room adapter is intentionally **not** part of the initial foundation. It will be added as a separate `:sync-room` module when its adapter contract and supported Room runtime variants are defined. Core modules must not depend on Room.
+
+## Architecture
+
+The intended processing boundary is:
+
+```text
+Fetch -> Validate -> Apply -> Commit
 ```
 
-## Project Structure
+The cursor advances only after the corresponding remote changes have been safely applied. Fetching remote data and mutating local state are separate operations.
 
-- **`lib/`** — Library module (KMP: commonMain, jvmMain, commonTest, jvmTest)
-- **`examples/`** — Usage examples
-- **`docs/`** — Dokka documentation aggregation
-- **`build-logic/`** — Convention plugins
+See [architecture overview](docs/architecture/overview.md), [behavioral invariants](docs/architecture/invariants.md), and [ADR 0001](docs/adr/0001-module-boundaries.md).
 
-## License
+## Build
 
-MIT — see [LICENSE](LICENSE).
+Requirements: JDK 21. The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
+
+```bash
+./gradlew build
+./gradlew check
+./gradlew spotlessCheck detekt
+./gradlew koverXmlReport koverHtmlReport
+```
+
+Format Kotlin and Gradle Kotlin DSL with `./gradlew spotlessApply`.
+
+## Supported targets
+
+- Android library
+- JVM
+
+No iOS, Kotlin/Native, JS, or Wasm targets are configured.
+
+## Compatibility and releases
+
+The API is not stable yet. Semantic versioning and Maven Central publication will be enabled after the public contract has been exercised by an independent consumer.

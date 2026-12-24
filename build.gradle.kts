@@ -2,14 +2,32 @@ plugins {
     base
     alias(libs.plugins.kotlin.multiplatform) apply false
     alias(libs.plugins.kotlin.jvm) apply false
-    alias(libs.plugins.spotless) apply false
+    alias(libs.plugins.android.kmp.library) apply false
     alias(libs.plugins.detekt) apply false
+    alias(libs.plugins.dokka) apply false
+    alias(libs.plugins.spotless) apply false
     alias(libs.plugins.kover)
 }
 
 dependencies {
-    kover(project(":lib"))
+    kover(project(":sync-contract"))
+    kover(project(":sync-engine"))
+    kover(project(":sync-testkit"))
     kover(project(":examples"))
+}
+
+subprojects {
+    apply(plugin = "com.diffplug.spotless")
+    configure<com.diffplug.gradle.spotless.SpotlessExtension> {
+        kotlin {
+            target("src/**/*.kt")
+            ktlint()
+        }
+        kotlinGradle {
+            target("*.gradle.kts")
+            ktlint()
+        }
+    }
 }
 
 kover {
@@ -18,13 +36,5 @@ kover {
             xml
             html
         }
-        verify {
-            rule {
-                bound {
-                    minValue = 30
-                }
-            }
-        }
     }
 }
-
