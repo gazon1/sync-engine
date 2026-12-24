@@ -424,11 +424,13 @@ class CoverageWorkflowContractTest(unittest.TestCase):
         for expected in (
             ":sync-contract:jvmTest",
             ":sync-engine:jvmTest",
-            "koverXmlReport",
-            "koverHtmlReport",
-            "koverVerify",
+            ":koverXmlReport",
+            ":koverHtmlReport",
+            ":koverVerify",
         ):
             self.assertIn(expected, run)
+        self.assertNotIn("sync-testkit", run)
+        self.assertNotIn("examples", run)
         uploads = [
             step
             for step in steps_of(document, "coverage")
@@ -438,6 +440,8 @@ class CoverageWorkflowContractTest(unittest.TestCase):
         with_values = uploads[0]["with"]
         self.assertEqual("coverage-report", with_values["name"])
         self.assertIn("build/reports/kover/", with_values["path"])
+        self.assertNotIn("sync-testkit", with_values["path"])
+        self.assertNotIn("examples", with_values["path"])
         self.assertGreaterEqual(with_values["retention-days"], 1)
         self.assertLessEqual(with_values["retention-days"], 30)
         self.assertIn("always()", uploads[0]["if"])

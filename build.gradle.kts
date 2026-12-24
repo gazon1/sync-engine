@@ -1,3 +1,4 @@
+import org.gradle.api.Task
 import org.gradle.api.tasks.testing.Test
 
 plugins {
@@ -12,11 +13,14 @@ plugins {
 
 group = "io.github.gazon1.syncengine.aggregator"
 
+fun isDetektSourceSetTask(task: Task): Boolean =
+    task.name.startsWith("detekt") &&
+        task.name.endsWith("SourceSet") &&
+        !task.name.startsWith("detektBaseline")
+
 dependencies {
     kover(project(":sync-contract"))
     kover(project(":sync-engine"))
-    kover(project(":sync-testkit"))
-    kover(project(":examples"))
 }
 
 subprojects {
@@ -28,20 +32,7 @@ subprojects {
         }
 
         tasks.matching { it.name == "detekt" }.configureEach {
-            val sourceSetTasks =
-                project.tasks.matching { task ->
-                    task.name in
-                        setOf(
-                            "detektCommonMainSourceSet",
-                            "detektJvmMainSourceSet",
-                            "detektAndroidMainSourceSet",
-                            "detektCommonTestSourceSet",
-                            "detektJvmTestSourceSet",
-                            "detektAndroidUnitTestSourceSet",
-                            "detektAndroidInstrumentedTestSourceSet",
-                        )
-                }
-            dependsOn(sourceSetTasks)
+            dependsOn(project.tasks.matching { isDetektSourceSetTask(it) })
         }
     }
 
@@ -64,16 +55,10 @@ tasks.register<Exec>("ktlintFormat") {
 
 tasks.register("detektAll") {
     group = "verification"
-    description = "Runs Detekt over every source set of the production modules."
+    description = "Runs Detekt over every registered source set of the production modules."
     dependsOn(
-        listOf("sync-contract", "sync-engine").flatMap { module ->
-            listOf(
-                ":$module:detektCommonMainSourceSet",
-                ":$module:detektJvmMainSourceSet",
-                ":$module:detektAndroidMainSourceSet",
-                ":$module:detektCommonTestSourceSet",
-                ":$module:detektJvmTestSourceSet",
-            )
+        listOf(":sync-contract", ":sync-engine").map { path ->
+            project(path).tasks.matching { isDetektSourceSetTask(it) }
         },
     )
 }
@@ -85,7 +70,7 @@ kover {
             html
             verify {
                 rule {
-                    // Baseline on the current suite: ~94% line coverage across
+                    // Baseline on the current suite: ~95% line coverage across
                     // the production modules; 85% leaves room while catching
                     // a real coverage regression.
                     minBound(85)

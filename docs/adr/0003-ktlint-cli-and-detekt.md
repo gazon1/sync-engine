@@ -21,8 +21,11 @@ left two overlapping formatting paths and a Detekt task that analyzed no sources
   style, and the unused-import rule enabled.
 - Detekt owns semantic and static analysis only (correctness, complexity, naming, exceptions,
   performance, coroutines, selected style). The shared `detekt.yml` is wired explicitly to every
-  subproject and applies to all production source sets. Formatting rules such as line length,
-  wildcard imports and trailing whitespace are owned by ktlint and disabled in Detekt.
+  subproject. `detektAll` is derived from the registered Detekt source-set tasks of the
+  production modules (`:sync-contract` and `:sync-engine`), so test infrastructure and examples
+  are not part of that gate and new source sets are picked up automatically. Formatting rules
+  such as line length, wildcard imports and trailing whitespace are owned by ktlint and disabled
+  in Detekt.
 - Detekt findings are fixed rather than baselined. Broad catches at port boundaries are named
   `expected*` to state that the catch is intentional; the cleanup path in `PushPhase` no longer
   throws from `finally`.

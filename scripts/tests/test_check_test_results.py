@@ -44,6 +44,37 @@ class CheckTestResultsTest(unittest.TestCase):
             result = run_script(pathlib.Path(temporary) / "missing")
             self.assertNotEqual(0, result.returncode)
 
+    def test_empty_report_directory_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = pathlib.Path(temporary)
+            result = run_script("--min-tests", "1", str(directory))
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("no JUnit XML reports", result.stderr)
+
+    def test_invalid_junit_xml_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = pathlib.Path(temporary)
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "TEST-Broken.xml").write_text("<testsuite", encoding="utf-8")
+            result = run_script("--min-tests", "1", str(directory))
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("not valid JUnit XML", result.stderr)
+
+    def test_error_element_fails_and_is_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = pathlib.Path(temporary)
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "TEST-ErroredTest.xml").write_text(
+                '<testsuite name="ErroredTest" tests="2" skipped="0" failures="0" errors="1">'
+                '<testcase name="a"/><testcase name="b"><error message="boom"/></testcase>'
+                "</testsuite>",
+                encoding="utf-8",
+            )
+            result = run_script("--min-tests", "1", str(directory))
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("| 1 | 2 | 1 | 0 | 0 | 1 | 2 |", result.stdout)
+            self.assertIn("0 failure(s) and 1 error(s)", result.stderr)
+
     def test_empty_run_fails_when_minimum_is_required(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = pathlib.Path(temporary)

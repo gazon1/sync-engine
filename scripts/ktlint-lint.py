@@ -25,6 +25,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BINARY_ENV = "KTLINT_BIN"
 
 
+class SourceDiscoveryError(RuntimeError):
+    """The Kotlin source list could not be discovered."""
+
+
 def find_binary() -> str | None:
     explicit = os.environ.get(BINARY_ENV)
     if explicit:
@@ -51,11 +55,11 @@ def kotlin_files(root: pathlib.Path) -> list[pathlib.Path]:
         check=False,
     )
     if process.returncode != 0:
-        print(
-            "ktlint-lint: git could not list the sources - is this a git checkout?",
-            file=sys.stderr,
-        )
-        return []
+        detail = (process.stderr or process.stdout or "").strip()
+        message = "git could not list the sources - is this a git checkout?"
+        if detail:
+            message += f"\n{detail}"
+        raise SourceDiscoveryError(message)
 
     files: list[pathlib.Path] = []
     for part in process.stdout.split("\0"):
@@ -97,7 +101,11 @@ def main(argv: list[str]) -> int:
         files = [pathlib.Path(path).resolve() for path in args.files]
         files = [path for path in files if path.is_file()]
     else:
-        files = kotlin_files(root)
+        try:
+            files = kotlin_files(root)
+        except SourceDiscoveryError as error:
+            print(f"ktlint-lint: {error}", file=sys.stderr)
+            return 1
 
     if not files:
         print("ktlint-lint: no Kotlin files to check.")

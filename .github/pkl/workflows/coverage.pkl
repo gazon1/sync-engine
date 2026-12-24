@@ -29,11 +29,11 @@ jobs {
       Policy.setupGradle()
       new {
         name = "Run tests and generate Kover reports"
-        run = "./gradlew :sync-contract:jvmTest :sync-engine:jvmTest koverXmlReport koverHtmlReport koverVerify --console=plain"
+        run = "./gradlew :sync-contract:jvmTest :sync-engine:jvmTest :koverXmlReport :koverHtmlReport :koverVerify --console=plain"
       }
       Policy.uploadArtifact(new Policy.ArtifactUpload {
         artifactName = "coverage-report"
-        path = "build/reports/kover/\nsync-contract/build/reports/kover/\nsync-engine/build/reports/kover/\nsync-contract/build/test-results/\nsync-engine/build/test-results/"
+        path = "build/reports/kover/\nsync-contract/build/test-results/\nsync-engine/build/test-results/"
         retentionDays = 14
         stepName = "Upload coverage reports"
         condition = "${{ always() }}"

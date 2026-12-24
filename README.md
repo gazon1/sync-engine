@@ -46,8 +46,10 @@ mise install
 ./gradlew check
 ./gradlew detektAll
 python3 scripts/ktlint-lint.py --require
-./gradlew koverXmlReport koverHtmlReport koverVerify
+./gradlew :koverXmlReport :koverHtmlReport :koverVerify
 ```
+
+Coverage is aggregated only for the production modules (`:sync-contract` and `:sync-engine`).
 
 Format Kotlin and Gradle Kotlin DSL with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
 Run `make check` to run the local equivalent of the CI verification lanes.
