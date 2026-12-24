@@ -191,4 +191,48 @@ class PullPhaseTest {
             assertEquals(listOf("e1", "e2", "e1", "e2"), applier.calls.map { it.event.eventId })
             assertEquals(setOf("e1", "e2"), applier.appliedEventIds)
         }
+
+    @Test
+    fun hasMoreWithoutNextCursorFailsWithoutApplyingCommittingOrRefetching() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = null, hasMore = true))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals("invalid-page:has-more-without-next-cursor", result.reasonCode)
+            assertEquals(0, result.applied)
+            assertEquals(1, result.pages)
+            assertTrue(applier.calls.isEmpty())
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(
+                "c0",
+                transport.pullCalls
+                    .single()
+                    .first!!
+                    .value,
+            )
+        }
+
+    @Test
+    fun finalPageWithNoNextCursorStillCompletesWhenHasMoreIsFalse() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = null, hasMore = false))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, result.status)
+            assertEquals(1, result.applied)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
 }

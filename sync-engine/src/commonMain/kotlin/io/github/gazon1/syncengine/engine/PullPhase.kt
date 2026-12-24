@@ -97,6 +97,16 @@ public class PullPhase(
 
             received += page.events.size
 
+            if (page.hasMore && page.nextCursor == null) {
+                return PullResult(
+                    PullStatus.FAILED,
+                    received,
+                    applied,
+                    pages,
+                    "invalid-page:has-more-without-next-cursor",
+                )
+            }
+
             val stop = applyPage(scope, lease, page.events) { applied++ }
             if (stop != null) {
                 val unsafe = stop.outcome
