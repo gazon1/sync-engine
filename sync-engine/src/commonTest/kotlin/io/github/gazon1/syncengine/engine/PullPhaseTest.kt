@@ -4,6 +4,7 @@ import io.github.gazon1.syncengine.contract.ApplyOutcome
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
+import io.github.gazon1.syncengine.contract.SyncScopeLease
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -334,5 +335,105 @@ class PullPhaseTest {
             assertEquals(PullStatus.COMMITTED, result.status)
             assertEquals(1, transport.pullCalls.size)
             assertEquals(1, transport.pullCalls.single().second)
+        }
+
+    @Test
+    fun staleLeaseBetweenPagesReturnsScopeGoneAndPreservesCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            transport.pullPages.add(page(testEvent("e2"), next = "c2", hasMore = false))
+            store.onCommit = { count ->
+                if (count == 1) store.liveLease = lease2
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals(1, result.pages)
+            assertEquals(1, result.applied)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals<List<SyncScopeLease>>(listOf(lease1), transport.pullLeases)
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun staleLeaseAfterFetchReturnsScopeGoneWithoutApplyingPage() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+            transport.onPull = { _, _ -> store.liveLease = lease2 }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals(1, result.pages)
+            assertEquals(0, result.applied)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals<List<SyncScopeLease>>(listOf(lease1), transport.pullLeases)
+            assertTrue(applier.calls.isEmpty())
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
+    fun staleLeaseDuringPageApplyStopsBeforeCommit() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(checkLease = true, liveLease = lease1)
+            applier.onApply = { event ->
+                if (event.eventId == "e2") applier.liveLease = lease2
+            }
+            transport.pullPages.add(
+                page(testEvent("e1"), testEvent("e2"), next = "c1", hasMore = false),
+            )
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals(2, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+            assertTrue(applier.calls.all { it.lease == lease1 })
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
+    fun restartedPullWithNewLeaseCanCommitFromPreviousCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val pullPhase = phase(transport, store, applier)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+
+            val first = pullPhase.run(testScope)
+            assertEquals(PullStatus.COMMITTED, first.status)
+            assertEquals(SyncCursor("c1"), store.committed)
+
+            store.liveLease = lease2
+            transport.pullPages.add(page(testEvent("e2"), next = "c2", hasMore = false))
+            val second = pullPhase.run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, second.status)
+            assertEquals(SyncCursor("c2"), store.committed)
+            assertEquals(
+                listOf("c0", "c1"),
+                transport.pullCalls.map { it.first!!.value },
+            )
+            assertEquals<List<SyncScopeLease>>(listOf(lease1, lease2), transport.pullLeases)
+            assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+            assertEquals<List<SyncScopeLease>>(
+                listOf(lease1, lease2),
+                applier.calls.map { it.lease },
+            )
         }
 }

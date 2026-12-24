@@ -1,6 +1,7 @@
 package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.ApplyOutcome
+import io.github.gazon1.syncengine.contract.CursorCheckpoint
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
@@ -75,9 +76,18 @@ public class PullPhase(
      */
     public suspend fun run(scope: SyncScope): PullResult {
         val checkpoint =
-            cursorStore.capture(scope)
+            captureCheckpoint(scope)
                 ?: return PullResult(PullStatus.SCOPE_GONE, 0, 0, 0, "no-live-lease")
+        return run(scope, checkpoint)
+    }
 
+    internal suspend fun captureCheckpoint(scope: SyncScope): CursorCheckpoint? =
+        cursorStore.capture(scope)
+
+    internal suspend fun run(
+        scope: SyncScope,
+        checkpoint: CursorCheckpoint,
+    ): PullResult {
         val lease: SyncScopeLease = checkpoint.lease
         var cursor: SyncCursor? = checkpoint.cursor
         var received = 0
@@ -85,14 +95,26 @@ public class PullPhase(
         var pages = 0
 
         while (pages < maxPages) {
+            if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                return PullResult(PullStatus.SCOPE_GONE, received, applied, pages, "scope-gone")
+            }
             pages++
 
             val page: PullPage =
                 try {
-                    transport.pull(cursor, pageLimit)
+                    transport.pull(cursor, pageLimit, lease)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (e: Exception) {
+                    if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                        return PullResult(
+                            PullStatus.SCOPE_GONE,
+                            received,
+                            applied,
+                            pages,
+                            "scope-gone",
+                        )
+                    }
                     // Fetch failure mutates no app state and advances no cursor.
                     return PullResult(
                         PullStatus.FAILED,
@@ -102,6 +124,10 @@ public class PullPhase(
                         "pull-failure:${e.message ?: e::class.simpleName}",
                     )
                 }
+
+            if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                return PullResult(PullStatus.SCOPE_GONE, received, applied, pages, "scope-gone")
+            }
 
             received += page.events.size
 
@@ -165,7 +191,9 @@ public class PullPhase(
                     // Commit did not land. Events are applied; the cursor is not
                     // advanced, so a later cycle replays idempotently. A stale lease
                     // means the scope is gone.
-                    val stale = e.message?.contains("lease", ignoreCase = true) == true
+                    val stale =
+                        e.message?.contains("lease", ignoreCase = true) == true ||
+                            !cursorStore.isLeaseCurrent(scope, lease)
                     return PullResult(
                         if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                         received,
@@ -242,3 +270,11 @@ public class PullPhase(
             -> "safe"
         }
 }
+
+internal suspend fun SyncCursorStore.captureLease(scope: SyncScope): SyncScopeLease? =
+    capture(scope)?.lease
+
+internal suspend fun SyncCursorStore.isLeaseCurrent(
+    scope: SyncScope,
+    lease: SyncScopeLease,
+): Boolean = captureLease(scope) == lease

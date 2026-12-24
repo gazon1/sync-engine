@@ -12,13 +12,22 @@ public interface SyncScopeProvider {
  * Authenticated transport boundary. The implementation derives server identity
  * from the authenticated session; no local owner/profile id is accepted as an
  * authorization override.
+ *
+ * Request methods carry the [SyncScopeLease] of the scope incarnation that owns
+ * the work. The adapter must bind the request to the authenticated session for
+ * that lease and reject stale leases rather than using a newer session after an
+ * account switch.
  */
 public interface SyncTransport {
-    public suspend fun push(patches: List<SyncPatch>): PushBatchResult
+    public suspend fun push(
+        patches: List<SyncPatch>,
+        lease: SyncScopeLease,
+    ): PushBatchResult
 
     public suspend fun pull(
         cursor: SyncCursor?,
         limit: Int,
+        lease: SyncScopeLease,
     ): PullPage
 }
 
@@ -45,16 +54,18 @@ public interface SyncStorage {
     ): List<SyncOutboxRecord>
 
     /**
-     * Settles push [outcomes] for [scope]. For each outcome the adapter
-     * compares the current in-flight marker of the relevant shadow against
-     * [expectedInFlightPatchIds] (keyed by patch id) before mutating confirmed
-     * state, so a stale response cannot confirm or clear a newer in-flight
-     * patch.
+     * Settles push [outcomes] for [scope] under [lease]. The adapter must
+     * atomically reject the settlement when [lease] is no longer the live scope
+     * incarnation. Otherwise, for each outcome the adapter compares the current
+     * in-flight marker of the relevant shadow against [expectedInFlightPatchIds]
+     * (keyed by patch id) before mutating confirmed state, so a stale response
+     * cannot confirm or clear a newer in-flight patch.
      */
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        lease: SyncScopeLease,
     )
 
     /** Releases claimed patches without losing the outbox operation or its stable patch id. */

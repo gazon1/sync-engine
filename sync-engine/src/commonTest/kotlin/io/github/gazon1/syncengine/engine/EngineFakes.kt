@@ -30,6 +30,7 @@ internal data class SettleCall(
     val scope: SyncScope,
     val outcomes: List<PushOutcome>,
     val expectedMarkers: Map<String, String>,
+    val lease: SyncScopeLease,
 )
 
 internal class InMemoryStorage : SyncStorage {
@@ -45,6 +46,11 @@ internal class InMemoryStorage : SyncStorage {
     val guardedSkips = mutableListOf<String>()
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
+    var liveLease: SyncScopeLease? = null
+    var beforeSettle: (suspend () -> Unit)? = null
+    var onClaim: (suspend () -> Unit)? = null
+    var staleSettleRejections: Int = 0
+        private set
 
     fun shadowKey(
         scope: SyncScope,
@@ -77,6 +83,7 @@ internal class InMemoryStorage : SyncStorage {
                 .filter { it.scope == scope && it.patch.patchId !in claimed }
                 .take(limit)
         batch.forEach { claimed.add(it.patch.patchId) }
+        onClaim?.invoke()
         return batch
     }
 
@@ -84,9 +91,16 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        lease: SyncScopeLease,
     ) {
-        settleCalls += SettleCall(scope, outcomes, expectedInFlightPatchIds)
+        settleCalls += SettleCall(scope, outcomes, expectedInFlightPatchIds, lease)
         settleException?.let { throw it }
+        beforeSettle?.invoke()
+        val live = liveLease
+        if (live != null && live != lease) {
+            staleSettleRejections++
+            return
+        }
 
         for (outcome in outcomes) {
             val patchId = outcome.patchId
@@ -199,14 +213,26 @@ internal class InMemoryTransport : SyncTransport {
     var pushGate: CompletableDeferred<Unit>? = null
     var pushHandler: (suspend (List<SyncPatch>) -> PushBatchResult)? = null
     val pushCalls = mutableListOf<List<SyncPatch>>()
+    val pushLeases = mutableListOf<SyncScopeLease>()
 
     var pullException: Throwable? = null
     val pullPages = ArrayDeque<PullPage>()
     val pullCalls = mutableListOf<Pair<SyncCursor?, Int>>()
+    val pullLeases = mutableListOf<SyncScopeLease>()
     var onPull: (suspend (SyncCursor?, Int) -> Unit)? = null
+    var liveLease: SyncScopeLease? = null
 
-    override suspend fun push(patches: List<SyncPatch>): PushBatchResult {
+    override suspend fun push(
+        patches: List<SyncPatch>,
+        lease: SyncScopeLease,
+    ): PushBatchResult {
         pushCalls += patches
+        pushLeases += lease
+        liveLease?.let {
+            if (it != lease) {
+                throw StaleLeaseException("transport lease is no longer live")
+            }
+        }
         pushGate?.await()
         pushException?.let { throw it }
         val handler = pushHandler
@@ -217,8 +243,15 @@ internal class InMemoryTransport : SyncTransport {
     override suspend fun pull(
         cursor: SyncCursor?,
         limit: Int,
+        lease: SyncScopeLease,
     ): PullPage {
         pullCalls += cursor to limit
+        pullLeases += lease
+        liveLease?.let {
+            if (it != lease) {
+                throw StaleLeaseException("transport lease is no longer live")
+            }
+        }
         onPull?.invoke(cursor, limit)
         pullException?.let { throw it }
         return pullPages.removeFirstOrNull() ?: PullPage(emptyList(), null, false)
@@ -242,9 +275,12 @@ internal class InMemoryCursorStore(
     var staleRejections: Int = 0
         private set
     var commitThrows: Throwable? = null
+    var onCapture: (suspend (Int) -> Unit)? = null
+    var onCommit: (suspend (Int) -> Unit)? = null
 
     override suspend fun capture(scope: SyncScope): CursorCheckpoint? {
         captureCount++
+        onCapture?.invoke(captureCount)
         val lease = liveLease ?: return null
         return CursorCheckpoint(scope, committed, lease)
     }
@@ -261,6 +297,7 @@ internal class InMemoryCursorStore(
             throw StaleLeaseException("checkpoint lease is no longer the live scope lease")
         }
         committed = nextCursor
+        onCommit?.invoke(commitCount)
     }
 }
 

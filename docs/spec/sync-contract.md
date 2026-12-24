@@ -44,7 +44,7 @@ public interface SyncScopeLease
 - SyncScope is a local persistence partition only, never an authorization credential.
 - Empty profileId account-scope meaning is resolved by Sing's adapter, not engine.
 - nodeId is stable consumer-provided HLC node identity; library does not generate/register it.
-- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through apply and cursor commit.
+- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, push settlement and cursor commit so stale cycles after scope deletion/recreation or account switch cannot mutate a recreated scope or use a newer session.
 - Server identity comes exclusively from authenticated transport session. No transport API accepts ownerId/profileId as authorization override; adapters must not serialize local owner/profile IDs as server identity.
 
 ## 4. Generic document and lossless values
@@ -218,8 +218,8 @@ public interface SyncScopeProvider {
 }
 
 public interface SyncTransport {
-    public suspend fun push(patches: List<SyncPatch>): PushBatchResult
-    public suspend fun pull(cursor: SyncCursor?, limit: Int): PullPage
+    public suspend fun push(patches: List<SyncPatch>, lease: SyncScopeLease): PushBatchResult
+    public suspend fun pull(cursor: SyncCursor?, limit: Int, lease: SyncScopeLease): PullPage
 }
 
 public interface SyncStorage {
@@ -229,6 +229,7 @@ public interface SyncStorage {
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        lease: SyncScopeLease,
     )
     public suspend fun releaseClaims(scope: SyncScope, patchIds: Set<String>)
     public suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
@@ -255,8 +256,8 @@ SyncDiagnostics.record is observational: an exception from a diagnostics observe
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
-- Transport: app adapter uses authenticated session; no local owner ID authorization input; per-patch outcomes and opaque cursor.
-- Storage: persistence adapter owns scoped outbox/shadow/dead-letter.
+- Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; per-patch outcomes and opaque cursor.
+- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically rejects push settlement when the supplied incarnation lease is no longer live for the scope.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
 - EventApplier: app delegates one event to existing per-document handlers.
 - HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
@@ -276,6 +277,7 @@ Port ownership:
 - RetryableFailure and DeliveryUnknown preserve operation identity and retry budget.
 - Coalesce only pending work for same scope + document identity while preserving shadow diff and in-flight guard.
 - Scope deletion/switch is a barrier against old-scope apply, settlement and cursor commit.
+- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, push settlement validates it atomically, and pull fetch/apply/commit reject stale leases so old work cannot mutate a recreated scope.
 
 ## 10. Sing source mapping: reuse, adapt, keep
 

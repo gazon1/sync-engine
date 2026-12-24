@@ -3,12 +3,14 @@ package io.github.gazon1.syncengine.engine
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
+import io.github.gazon1.syncengine.contract.SyncCursorStore
 import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
 import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncScope
+import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
 import io.github.gazon1.syncengine.contract.WallClock
@@ -42,6 +44,7 @@ public data class PushSummary(
 public class PushPhase(
     private val transport: SyncTransport,
     private val storage: SyncStorage,
+    private val cursorStore: SyncCursorStore,
     private val wallClock: WallClock,
     private val diagnostics: SyncDiagnostics? = null,
     private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
@@ -57,6 +60,18 @@ public class PushPhase(
      * claimed rows and rethrows [CancellationException].
      */
     public suspend fun run(scope: SyncScope): PushSummary {
+        val lease = cursorStore.captureLease(scope) ?: return PushSummary(0, 0, 0, 0, 0)
+        return runWithLease(scope, lease)
+    }
+
+    internal suspend fun runWithLease(
+        scope: SyncScope,
+        lease: SyncScopeLease,
+    ): PushSummary {
+        if (!cursorStore.isLeaseCurrent(scope, lease)) {
+            return PushSummary(0, 0, 0, 0, 0)
+        }
+
         val now = wallClock.nowEpochMillis()
         val claimed = storage.claimOutbox(scope, batchLimit, now)
         if (claimed.isEmpty()) {
@@ -72,7 +87,14 @@ public class PushPhase(
         var failure: Throwable? = null
 
         try {
-            val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch })
+            if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                return PushSummary(claimed.size, 0, 0, 0, 0)
+            }
+
+            val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch }, lease)
+            if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                return PushSummary(claimed.size, 0, 0, 0, 0)
+            }
 
             val byId = outcomes.associateBy { it.patchId }
             val settleable = mutableListOf<PushOutcome>()
@@ -133,7 +155,13 @@ public class PushPhase(
             }
 
             if (settleable.isNotEmpty()) {
-                storage.settlePushOutcomes(scope, settleable, expectedMarkers)
+                storage.settlePushOutcomes(scope, settleable, expectedMarkers, lease)
+                if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                    return PushSummary(claimed.size, 0, 0, 0, 0)
+                }
+            }
+            if (deadLetters.isNotEmpty() && !cursorStore.isLeaseCurrent(scope, lease)) {
+                return PushSummary(claimed.size, 0, 0, 0, 0)
             }
             for (deadLetter in deadLetters) {
                 storage.shelve(scope, deadLetter)
@@ -192,10 +220,11 @@ public class PushPhase(
     private suspend fun obtainOutcomes(
         patchIds: List<String>,
         patches: List<io.github.gazon1.syncengine.contract.SyncPatch>,
+        lease: SyncScopeLease,
     ): List<PushOutcome> {
         val result: PushBatchResult =
             try {
-                transport.push(patches)
+                transport.push(patches, lease)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (e: Exception) {

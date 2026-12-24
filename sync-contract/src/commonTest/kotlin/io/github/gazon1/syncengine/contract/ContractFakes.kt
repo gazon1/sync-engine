@@ -14,6 +14,7 @@ internal class RecordingStorage : SyncStorage {
     val enqueueCalls: MutableList<Pair<SyncOutboxRecord, SyncShadowRecord>> = mutableListOf()
     val settleCalls: MutableList<Triple<SyncScope, List<PushOutcome>, Map<String, String>>> =
         mutableListOf()
+    val settleLeases: MutableList<SyncScopeLease> = mutableListOf()
     val releaseCalls: MutableList<Pair<SyncScope, Set<String>>> = mutableListOf()
     val shelveCalls: MutableList<Pair<SyncScope, SyncDeadLetterRecord>> = mutableListOf()
 
@@ -37,8 +38,10 @@ internal class RecordingStorage : SyncStorage {
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        lease: SyncScopeLease,
     ) {
         settleCalls += Triple(scope, outcomes, expectedInFlightPatchIds)
+        settleLeases += lease
     }
 
     override suspend fun releaseClaims(
