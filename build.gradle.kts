@@ -14,7 +14,6 @@ group = "io.github.gazon1.syncengine.aggregator"
 dependencies {
     kover(project(":sync-contract"))
     kover(project(":sync-engine"))
-    kover(project(":sync-testkit"))
     kover(project(":examples"))
 }
 

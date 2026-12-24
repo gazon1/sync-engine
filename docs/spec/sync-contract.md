@@ -23,7 +23,7 @@ SingularityApp:
 
 No Room, Android, Compose, Koin, Supabase, HTTP client, AuthRepository, Sing model, AppError, app logger, or JsonElement in public contract. Android + JVM targets only. No new database, :sync-room, Supabase module, service locator, plugin framework, or third production module.
 
-Reusable fakes/scenarios belong in commonTest of the two modules, not a third production module. The existing :sync-testkit template scaffold is not part of the target architecture; its removal is repository cleanup and must not expand this spec-only issue.
+Reusable fakes/scenarios belong in commonTest of the two modules, not a third production module.
 
 ## 2. Package and conventions
 

@@ -64,6 +64,11 @@ public class PullPhase(
     private val pageLimit: Int = DEFAULT_PULL_PAGE_LIMIT,
     private val maxPages: Int = 100,
 ) {
+    init {
+        require(pageLimit > 0) { "pageLimit must be positive: $pageLimit" }
+        require(maxPages > 0) { "maxPages must be positive: $maxPages" }
+    }
+
     /**
      * Runs one pull cycle for [scope]. The lease is the captured checkpoint lease;
      * [externalLease] is not required because the checkpoint carries the live lease.

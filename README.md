@@ -17,11 +17,10 @@ Reusable Kotlin Multiplatform synchronization engine for **Android and JVM**.
 | --- | --- |
 | `:sync-contract` | Public types and ports: transport, persistence, clock, outcomes, and policy boundaries. No Android, Room, networking client, DI, or application models. |
 | `:sync-engine` | Platform-independent orchestration and synchronization state machine. Depends on the contract, not on a concrete database or transport. |
-| `:sync-testkit` | Deterministic fakes and reusable contract/concurrency test scenarios for consumers. |
 | `:examples` | Small JVM usage examples, separate from production modules. |
 | `:docs` | Aggregated API documentation and architecture material. |
 
-A Room adapter is intentionally **not** part of the initial foundation. It will be added as a separate `:sync-room` module when its adapter contract and supported Room runtime variants are defined. Core modules must not depend on Room.
+Reusable fakes and deterministic scenarios live in `commonTest` source sets of the two production modules, not in a separate production module. Concrete persistence and transport adapters live in consumer applications; core modules must not depend on Room.
 
 ## Architecture
 

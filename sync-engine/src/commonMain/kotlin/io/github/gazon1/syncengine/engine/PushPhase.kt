@@ -47,6 +47,11 @@ public class PushPhase(
     private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
     private val batchLimit: Int = DEFAULT_PUSH_BATCH_LIMIT,
 ) {
+    init {
+        require(maxAttempts > 0) { "maxAttempts must be positive: $maxAttempts" }
+        require(batchLimit > 0) { "batchLimit must be positive: $batchLimit" }
+    }
+
     /**
      * Runs one push cycle for [scope]. Returns a summary. Cancellation releases the
      * claimed rows and rethrows [CancellationException].

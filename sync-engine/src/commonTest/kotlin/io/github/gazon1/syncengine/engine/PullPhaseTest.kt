@@ -7,6 +7,7 @@ import io.github.gazon1.syncengine.contract.SyncCursor
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class PullPhaseTest {
@@ -283,5 +284,55 @@ class PullPhaseTest {
             assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
             assertEquals(1, store.commitCount)
             assertEquals(SyncCursor("c1"), store.committed)
+        }
+
+    @Test
+    fun constructorRejectsNonPositivePageLimitAndMaxPages() {
+        for (invalid in listOf(0, -1)) {
+            assertFailsWith<IllegalArgumentException> {
+                PullPhase(
+                    InMemoryTransport(),
+                    InMemoryCursorStore(),
+                    InMemoryApplier(),
+                    InMemoryStorage(),
+                    MutableWallClock(),
+                    pageLimit = invalid,
+                )
+            }
+            assertFailsWith<IllegalArgumentException> {
+                PullPhase(
+                    InMemoryTransport(),
+                    InMemoryCursorStore(),
+                    InMemoryApplier(),
+                    InMemoryStorage(),
+                    MutableWallClock(),
+                    maxPages = invalid,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun positivePageLimitAndMaxPagesRemainAccepted() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val pullPhase =
+                PullPhase(
+                    transport,
+                    store,
+                    applier,
+                    InMemoryStorage(),
+                    MutableWallClock(),
+                    pageLimit = 1,
+                    maxPages = 1,
+                )
+
+            val result = pullPhase.run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, result.status)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(1, transport.pullCalls.single().second)
         }
 }

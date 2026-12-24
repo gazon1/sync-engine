@@ -592,4 +592,41 @@ class PushPhaseTest {
             assertTrue("P1" in storage.outbox)
             assertTrue(storage.releaseCalls.isNotEmpty())
         }
+
+    @Test
+    fun constructorRejectsNonPositiveAttemptsAndBatchLimit() {
+        for (invalid in listOf(0, -1)) {
+            assertFailsWith<IllegalArgumentException> {
+                PushPhase(
+                    InMemoryTransport(),
+                    InMemoryStorage(),
+                    MutableWallClock(),
+                    maxAttempts = invalid,
+                )
+            }
+            assertFailsWith<IllegalArgumentException> {
+                PushPhase(
+                    InMemoryTransport(),
+                    InMemoryStorage(),
+                    MutableWallClock(),
+                    batchLimit = invalid,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun positiveAttemptsAndBatchLimitRemainAccepted() =
+        runTest {
+            val summary =
+                PushPhase(
+                    InMemoryTransport(),
+                    InMemoryStorage(),
+                    MutableWallClock(),
+                    maxAttempts = 1,
+                    batchLimit = 1,
+                ).run(testScope)
+
+            assertEquals(0, summary.processed)
+        }
 }
