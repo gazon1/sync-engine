@@ -157,6 +157,45 @@ class ContractSerializationTest {
     }
 
     @Test
+    fun syncEventKindEnumNamesAreStable() {
+        SyncEventKind.entries.forEach { kind ->
+            assertEquals("\"${kind.name}\"", json.encodeToString<SyncEventKind>(kind))
+            assertEquals(kind, json.decodeFromString<SyncEventKind>("\"${kind.name}\""))
+        }
+        assertEquals(
+            "\"DELETED\"",
+            json.encodeToString(SyncEventKind.DELETED),
+        )
+        assertEquals(
+            "\"UNKNOWN\"",
+            json.encodeToString(SyncEventKind.UNKNOWN),
+        )
+    }
+
+    @Test
+    fun syncEventCarriesAdapterMetadataAndUnreadablePayloadLosslessly() {
+        val event =
+            testEvent(
+                kind = SyncEventKind.DELETED,
+                timestamp = null,
+                payload = SyncValue.Text("not a document"),
+                protocolVersion = 2,
+                profileId = "profile-1",
+            )
+        roundTrip<SyncEvent>(event)
+        assertEquals(SyncEventKind.DELETED, event.kind)
+        assertEquals(null, event.timestamp)
+        assertEquals(SyncValue.Text("not a document"), event.payload)
+        assertEquals(2, event.protocolVersion)
+        assertEquals("profile-1", event.profileId)
+
+        val unknown = testEvent(kind = SyncEventKind.UNKNOWN, payload = null)
+        roundTrip<SyncEvent>(unknown)
+        assertEquals(SyncEventKind.UNKNOWN, unknown.kind)
+        assertEquals(null, unknown.payload)
+    }
+
+    @Test
     fun allRecordsAndMessagesRoundTrip() {
         val patch = testPatch()
         val event = testEvent()
@@ -165,10 +204,17 @@ class ContractSerializationTest {
         roundTrip<HlcTimestamp>(testHlc)
         roundTrip<SyncCursor>(SyncCursor("cursor-1"))
         roundTrip<SyncPatch>(patch)
+        roundTrip<SyncScopedPatch>(SyncScopedPatch(scope = testScope, patch = patch))
         roundTrip<SyncEvent>(event)
         roundTrip<PullPage>(PullPage(listOf(event), SyncCursor("next"), true))
         roundTrip<SyncOutboxRecord>(testOutbox(patch = patch))
         roundTrip<SyncShadowRecord>(testShadow())
+        roundTrip<SyncShadowRecord>(
+            testShadow().copy(
+                inFlightPatchId = patch.patchId,
+                inFlightFields = mapOf("title" to SyncValue.Text("pending")),
+            ),
+        )
         roundTrip<SyncDeadLetterRecord>(
             SyncDeadLetterRecord(
                 scope = testScope,
@@ -176,6 +222,11 @@ class ContractSerializationTest {
                 kind = DeadLetterKind.UNREADABLE_INBOUND,
                 reasonCode = "corrupt-event",
                 createdAtEpochMillis = 1_700_000_000_000L,
+                documentType = "Task",
+                documentId = "t1",
+                attempts = 1,
+                payload = SyncValue.ObjectValue(mapOf("title" to SyncValue.Text("unreadable"))),
+                documentVersion = 42L,
             ),
         )
         roundTrip<PushBatchResult>(

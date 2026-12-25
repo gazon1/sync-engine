@@ -12,6 +12,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncScopedPatch
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
 import io.github.gazon1.syncengine.contract.WallClock
@@ -115,7 +116,13 @@ public class PushPhase(
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
 
-            val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch }, lease)
+            val outcomes =
+                obtainOutcomes(
+                    scope = scope,
+                    patchIds = patchIds,
+                    patches = claimed.map { SyncScopedPatch(scope = it.scope, patch = it.patch) },
+                    lease = lease,
+                )
             currentCoroutineContext().ensureActive()
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
                 return PushSummary(claimed.size, 0, 0, 0, 0)
@@ -150,6 +157,9 @@ public class PushPhase(
                                 kind = DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
                                 reasonCode = resolved.reasonCode,
                                 createdAtEpochMillis = timestamp,
+                                documentType = record.patch.documentType,
+                                documentId = record.patch.documentId,
+                                attempts = record.attempt + 1,
                             )
                     }
 
@@ -168,6 +178,9 @@ public class PushPhase(
                                     kind = DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
                                     reasonCode = reasonCode,
                                     createdAtEpochMillis = timestamp,
+                                    documentType = record.patch.documentType,
+                                    documentId = record.patch.documentId,
+                                    attempts = nextAttempt,
                                 )
                         } else {
                             retried++
@@ -258,13 +271,14 @@ public class PushPhase(
     }
 
     private suspend fun obtainOutcomes(
+        scope: SyncScope,
         patchIds: List<String>,
-        patches: List<io.github.gazon1.syncengine.contract.SyncPatch>,
+        patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): List<PushOutcome> {
         val result: PushBatchResult =
             try {
-                transport.push(patches, lease)
+                transport.push(scope, patches, lease)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (e: Exception) {
