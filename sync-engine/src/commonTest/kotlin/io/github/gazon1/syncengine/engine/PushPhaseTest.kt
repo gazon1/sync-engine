@@ -8,6 +8,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -391,6 +392,126 @@ class PushPhaseTest {
             assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "P2")) })
             assertTrue("P1" in storage.outbox)
             assertTrue("P2" in storage.outbox)
+        }
+
+    @Test
+    fun cancellationAtClaimBoundaryReleasesClaimedRecordsAndPreservesOutbox() =
+        runTest {
+            val lease = TestLease("inc-1")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease
+            val transport = InMemoryTransport()
+            transport.liveLease = lease
+            val store = InMemoryCursorStore(liveLease = lease)
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            val claimGate = CompletableDeferred<Unit>()
+            storage.onClaim = { claimGate.await() }
+            val observed = CompletableDeferred<Throwable>()
+
+            val job =
+                launch {
+                    try {
+                        phase(storage, transport, cursorStore = store).run(testScope)
+                    } catch (error: Throwable) {
+                        observed.complete(error)
+                    }
+                }
+            runCurrent()
+            assertTrue("P1" in storage.claimed)
+            assertTrue("A1" in storage.claimed)
+
+            job.cancel()
+            runCurrent()
+            claimGate.complete(Unit)
+            job.join()
+
+            val error = observed.await()
+            assertTrue(error is CancellationException)
+            assertTrue(storage.claimed.isEmpty())
+            assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "A1")) })
+            assertEquals(0, storage.staleReleaseRejections)
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertEquals(testScope, storage.outbox["P1"]!!.scope)
+            assertEquals(testAccountScope, storage.outbox["A1"]!!.scope)
+            assertEquals(0, storage.outbox["P1"]!!.attempt)
+            assertEquals(0, storage.outbox["A1"]!!.attempt)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals("P1", profileShadow.inFlightPatchId)
+            assertEquals(1L, profileShadow.confirmedVersion)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals("A1", accountShadow.inFlightPatchId)
+            assertEquals(1L, accountShadow.confirmedVersion)
+            assertTrue(storage.settleCalls.isEmpty())
+            assertTrue(storage.deadLetters.isEmpty())
+            assertTrue(storage.shelveCalls.isEmpty())
+            assertTrue(transport.pushCalls.isEmpty())
+            assertTrue(transport.pushLeases.isEmpty())
+        }
+
+    @Test
+    fun cancellationImmediatelyAfterClaimReleasesClaimsWithoutPushOrSettlement() =
+        runTest {
+            val lease = TestLease("inc-1")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease
+            val transport = InMemoryTransport()
+            transport.liveLease = lease
+            val store = InMemoryCursorStore(liveLease = lease)
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+
+            var job: Job? = null
+            var observed: Throwable? = null
+            var completed = false
+            storage.onClaim = { job?.cancel() }
+            job =
+                launch {
+                    try {
+                        phase(storage, transport, cursorStore = store).run(testScope)
+                        completed = true
+                    } catch (error: Throwable) {
+                        observed = error
+                    }
+                }
+            job.join()
+
+            assertFalse(completed)
+            assertTrue(observed is CancellationException)
+            assertTrue(storage.claimed.isEmpty())
+            assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "A1")) })
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertEquals(testScope, storage.outbox["P1"]!!.scope)
+            assertEquals(testAccountScope, storage.outbox["A1"]!!.scope)
+            assertEquals(0, storage.outbox["P1"]!!.attempt)
+            assertEquals(0, storage.outbox["A1"]!!.attempt)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals("P1", profileShadow.inFlightPatchId)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals("A1", accountShadow.inFlightPatchId)
+            assertTrue(storage.settleCalls.isEmpty())
+            assertTrue(storage.deadLetters.isEmpty())
+            assertTrue(storage.shelveCalls.isEmpty())
+            assertTrue(transport.pushCalls.isEmpty())
+            assertTrue(transport.pushLeases.isEmpty())
         }
 
     @Test
