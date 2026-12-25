@@ -9,6 +9,11 @@ plugins {
     alias(libs.plugins.kover)
 }
 
+// The root project aggregates the coverage of the modules and is not published. It needs its
+// own component identity: without a group of its own it would share the identity of a module
+// and the coverage aggregation could not resolve its dependencies.
+group = "io.github.gazon1.syncengine.aggregator"
+
 dependencies {
     kover(project(":sync-contract"))
     kover(project(":sync-engine"))

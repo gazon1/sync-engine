@@ -29,6 +29,22 @@ Apply formatting with `./gradlew spotlessApply`.
 - Do not claim a test was run unless it was actually run.
 - Avoid unrelated dependency and formatting changes.
 
+## Commit messages
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), because
+`semantic-release` calculates the released version from them:
+
+| Prefix | Release |
+| --- | --- |
+| `feat:` | minor |
+| `fix:` / `perf:` | patch |
+| `feat!:` or a `BREAKING CHANGE:` footer | major |
+| `docs:`, `chore:`, `ci:`, `revert:` | no release |
+
+The commit messages and the pull request title are checked by `commitlint` in CI. The full
+release policy, the baseline-tag migration and the recovery path are documented in
+[docs/releasing.md](docs/releasing.md).
+
 ## Scope
 
 The supported targets are Android and JVM. Do not add Kotlin/Native, iOS, JS, or Wasm targets without a separate architectural decision.
