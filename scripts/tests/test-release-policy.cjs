@@ -370,6 +370,15 @@ async function main() {
         assert.doesNotMatch(dryRun, /secrets\./);
         assert.doesNotMatch(workflow, /pull_request:/);
 
+        // The reusable workflow declares the secret it needs, and the caller passes it
+        // on: a secret of the repository is not visible to a called workflow unless it is
+        // declared and forwarded.
+        assert.match(workflow, /secrets:\n\s+RELEASE_DEPLOY_KEY:/);
+        assert.match(
+            read(".github/workflows/build.yml"),
+            /RELEASE_DEPLOY_KEY: \$\{\{ secrets\.RELEASE_DEPLOY_KEY \}\}/
+        );
+
         // The GitHub Release itself is still created with the workflow token.
         assert.match(publication, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
 

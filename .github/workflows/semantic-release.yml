@@ -38,6 +38,13 @@ on:
         description: Publish the release. Only the CI pipeline may set this.
         default: false
         type: boolean
+    # The publication pushes the release commit and the release tag with this key. It is
+    # optional, because the dry run needs no credential at all; the publication fails
+    # closed when it is missing.
+    secrets:
+      RELEASE_DEPLOY_KEY:
+        description: Private key of the repository-scoped deploy key of the release.
+        required: false
   workflow_dispatch:
 
 # Serialised on the branch: two runs must never calculate a version for the
