@@ -61,9 +61,8 @@ public enum class SyncEventKind {
  * events. [eventId] is the stable server event identity (the consumer adapter
  * may encode the log position in it); [version] is the consumer-defined
  * document version. [protocolVersion] and [profileId] are wire metadata the
- * engine does not interpret: [profileId] empty has adapter-defined semantics
- * (SingularityApp treats it as a legacy event applicable to the pulling scope),
- * and is not the same as the account scope of [SyncScope].
+ * engine does not interpret: an empty [profileId] has adapter-defined legacy
+ * semantics and is not the account scope of [SyncScope].
  */
 @Serializable
 public data class SyncEvent(
