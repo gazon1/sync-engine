@@ -29,6 +29,12 @@ public interface SyncTransport {
         lease: SyncScopeLease,
     ): PushBatchResult
 
+    /**
+     * Fetches one bounded page after [cursor]. A null [cursor] means the adapter has
+     * no stored cursor for the scope: that is the adapter's authoritative initial
+     * position and never an error. The returned page carries the server's next
+     * position; its `nextCursor` is null only when the page advances nothing.
+     */
     public suspend fun pull(
         cursor: SyncCursor?,
         limit: Int,
@@ -86,18 +92,24 @@ public interface SyncStorage {
      * For each outcome the adapter identifies the shadow by the original
      * [recordScopes][patchId] scope and the documentType/documentId of the
      * matching outbox record, then compares its in-flight marker against
-     * [expectedInFlightPatchIds][patchId], which is the exact marker expected
-     * for that patch (currently its submitted patch id). The outbox record,
-     * shadow and expected marker must all exist and equal the shadow's
-     * in-flight marker exactly; missing or mismatched state skips that outcome
-     * without changing shadow, outbox, attempt, retry or dead-letter state.
-     * Patch ids must uniquely identify one claimed outbox record within a
+     * [expectedInFlightMarkers][patchId].value, which is the exact marker expected
+     * for that patch (the engine submits the claimed patch id as that marker).
+     * The outbox record, shadow and expected marker must all exist and equal the
+     * shadow's in-flight marker exactly; missing or mismatched state skips that
+     * outcome without changing shadow, outbox, attempt, retry or dead-letter
+     * state. Patch ids must uniquely identify one claimed outbox record within a
      * mixed batch.
+     *
+     * The two maps answer different questions and must not be mixed up:
+     * [expectedInFlightMarkers] is keyed by the stable operation identity
+     * (`PushOutcome.patchId`) and holds the marker text the shadow must carry,
+     * while [recordScopes] is keyed by the same operation identity and holds the
+     * original scope of that outbox record.
      */
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightPatchIds: Map<String, String>,
+        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )

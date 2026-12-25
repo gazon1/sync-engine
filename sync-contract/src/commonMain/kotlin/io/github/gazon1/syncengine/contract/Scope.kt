@@ -46,5 +46,17 @@ public data class SyncIdentity(
  * different incarnations must compare unequal. Callers must not rely on
  * reference identity. The library never inspects the token contents, and the
  * lease is not an authorization credential.
+ *
+ * The lease is not a constructible authorization token: the contract exposes
+ * no factory, builder or constructor that derives a lease from a [SyncScope],
+ * an owner id or any other local value, and the engine never mints one. The
+ * consumer adapter mints the token from its own session/incarnation state and
+ * is the only party that can decide whether it is still live. A lease must
+ * therefore not be derivable from, or reversible into, a scope identity.
+ *
+ * Validation is a comparison against the adapter's current live token for the
+ * scope, never an inspection of the token contents. A lease that compares
+ * unequal to the live token is stale: the engine stops that cycle and the
+ * adapter must reject the mutation without changing any state.
  */
 public interface SyncScopeLease

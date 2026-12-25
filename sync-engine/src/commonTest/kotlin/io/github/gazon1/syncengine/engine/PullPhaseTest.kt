@@ -674,6 +674,25 @@ class PullPhaseTest {
     }
 
     @Test
+    fun firstPullRequestsWithNullCursorWhenNoCursorIsStoredYet() =
+        runTest {
+            val transport = InMemoryTransport()
+            // No stored cursor: the request cursor is null, which is the adapter's
+            // initial position and never an error.
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = null)
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, result.status)
+            assertEquals(null, transport.pullCalls.single().first)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(SyncCursor("c1"), store.committed)
+            assertEquals(1, store.commitCount)
+        }
+
+    @Test
     fun positivePageLimitAndMaxPagesRemainAccepted() =
         runTest {
             val transport = InMemoryTransport()
