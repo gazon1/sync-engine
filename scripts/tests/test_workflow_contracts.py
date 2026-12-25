@@ -13,6 +13,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
@@ -225,6 +227,175 @@ class GenerationTest(unittest.TestCase):
             finally:
                 self.generator.WORKFLOWS_DIR = original_dir
             self.assertEqual(before, stale.read_text(encoding="utf-8"))
+
+
+class PublishRollbackTest(unittest.TestCase):
+    """The publication of the generated workflows is atomic.
+
+    A publication that fails half way has to leave the working directory in the
+    state it was in before: the files that existed have to keep their content and
+    their mode, the files that did not exist have to be gone again, and the
+    temporary files of the generator have to be cleaned up.
+
+    The failures are injected by patching os.replace: the publication replaces
+    the staged files one after another, so a replacement that raises reproduces a
+    failing write without a flaky disk, a flaky permission or a timer.
+    """
+
+    HEADER = "# Generated from Pkl. DO NOT EDIT.\n\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.generator = load_generator()
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(prefix="workflow-publish-")
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name)
+        self.generated = self.root / "generated"
+        self.generated.mkdir()
+        self.workflows = self.root / "workflows"
+        self.workflows.mkdir()
+        original = self.generator.WORKFLOWS_DIR
+
+        def restore() -> None:
+            self.generator.WORKFLOWS_DIR = original
+
+        self.addCleanup(restore)
+        self.generator.WORKFLOWS_DIR = self.workflows
+
+    def source(self, name: str, body: str = "build:\n") -> None:
+        (self.generated / name).write_text(f"{self.HEADER}{body}", encoding="utf-8")
+
+    def committed(self, name: str, body: str = "build:\n", mode: int = 0o644) -> pathlib.Path:
+        path = self.workflows / name
+        path.write_text(f"{self.HEADER}{body}", encoding="utf-8")
+        path.chmod(mode)
+        return path
+
+    def failing_replace(self, number: int):
+        """A replacement that raises on the n-th call and works otherwise."""
+        real = os.replace
+        calls = []
+
+        def replace(source, destination) -> None:
+            calls.append((str(source), str(destination)))
+            if len(calls) == number:
+                raise OSError(f"the injected failure of the replacement #{number}")
+            real(source, destination)
+
+        replace.calls = calls
+        return replace
+
+    def publish(self, replace=None) -> list[str]:
+        if replace is None:
+            return self.generator.publish(self.generated)
+        with mock.patch.object(os, "replace", replace):
+            return self.generator.publish(self.generated)
+
+    def tree(self) -> dict:
+        return {
+            path.name: (path.read_bytes(), path.stat().st_mode & 0o777)
+            for path in sorted(self.workflows.iterdir())
+        }
+
+    def test_a_failed_publication_leaves_no_new_workflow_behind(self) -> None:
+        self.source("a.yml")
+        self.source("b.yml")
+
+        with self.assertRaises(self.generator.GeneratorError):
+            self.publish(self.failing_replace(2))
+
+        self.assertEqual({}, self.tree(), "the failed publication left a workflow behind")
+
+    def test_a_failed_publication_restores_the_content_and_the_mode(self) -> None:
+        existing = self.committed("a.yml", body="old:\n", mode=0o640)
+        self.source("a.yml", body="new:\n")
+        self.source("b.yml")
+
+        with self.assertRaises(self.generator.GeneratorError):
+            self.publish(self.failing_replace(2))
+
+        self.assertIn("old:", existing.read_text(encoding="utf-8"))
+        self.assertNotIn("new:", existing.read_text(encoding="utf-8"))
+        self.assertEqual(0o640, existing.stat().st_mode & 0o777)
+        self.assertFalse((self.workflows / "b.yml").exists())
+
+    def test_a_failed_publication_restores_a_removed_stale_workflow(self) -> None:
+        stale = self.committed("stale.yml", body="stale:\n")
+        before = stale.read_bytes()
+        self.source("a.yml")
+        self.source("b.yml")
+
+        with self.assertRaises(self.generator.GeneratorError):
+            self.publish(self.failing_replace(2))
+
+        self.assertTrue(stale.is_file(), "the removed stale workflow was not restored")
+        self.assertEqual(before, stale.read_bytes())
+
+    def test_a_failed_publication_leaves_no_temporary_file_behind(self) -> None:
+        self.source("a.yml")
+        self.source("b.yml")
+        self.source("c.yml")
+
+        with self.assertRaises(self.generator.GeneratorError):
+            self.publish(self.failing_replace(3))
+
+        leftovers = [path.name for path in self.workflows.iterdir() if ".tmp" in path.name]
+        self.assertEqual([], leftovers, "the failed publication left a temporary file behind")
+
+    def test_a_failed_rollback_is_reported(self) -> None:
+        existing = self.committed("a.yml", body="old:\n")
+        self.source("a.yml", body="new:\n")
+        real = os.replace
+
+        def replace(source, destination) -> None:
+            if str(destination).endswith("a.yml"):
+                raise OSError("the injected failure of the replacement")
+            real(source, destination)
+
+        with mock.patch.object(os, "replace", side_effect=replace):
+            with self.assertRaises(self.generator.GeneratorError) as failure:
+                self.generator.publish(self.generated)
+
+        self.assertIn("did not restore the original state", str(failure.exception))
+        self.assertIn("old:", existing.read_text(encoding="utf-8"))
+
+    def test_an_interrupted_publication_is_reported_as_an_interruption(self) -> None:
+        self.source("a.yml")
+        self.source("b.yml")
+        real = os.replace
+
+        def replace(source, destination) -> None:
+            if str(destination).endswith("b.yml"):
+                raise KeyboardInterrupt("the injected interruption")
+            real(source, destination)
+
+        with mock.patch.object(os, "replace", side_effect=replace):
+            with self.assertRaises(KeyboardInterrupt):
+                self.generator.publish(self.generated)
+
+        self.assertEqual({}, self.tree(), "the interrupted publication left a workflow behind")
+
+    def test_a_successful_publication_creates_the_expected_workflows(self) -> None:
+        stale = self.committed("stale.yml", body="stale:\n")
+        self.committed("a.yml", body="old:\n")
+        unchanged = self.committed("c.yml", body="same:\n")
+        self.source("a.yml", body="new:\n")
+        self.source("b.yml")
+        self.source("c.yml", body="same:\n")
+
+        written = self.publish()
+
+        self.assertFalse(stale.exists(), "the stale workflow was not removed")
+        self.assertEqual(
+            {"a.yml", "b.yml", "c.yml"},
+            {path.name for path in self.workflows.iterdir()},
+        )
+        self.assertIn("new:", (self.workflows / "a.yml").read_text(encoding="utf-8"))
+        self.assertIn("same:", unchanged.read_text(encoding="utf-8"))
+        self.assertIn("b.yml", written)
+        self.assertIn("-stale.yml", written)
 
 
 class BuildWorkflowContractTest(unittest.TestCase):

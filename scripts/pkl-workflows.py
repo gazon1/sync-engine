@@ -15,6 +15,7 @@ Modes:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import os
 import re
@@ -137,10 +138,17 @@ def publish(generated: Path) -> list[str]:
         if path.name not in declared and is_generated(path.read_text(encoding="utf-8"))
     ]
 
+    destinations = [WORKFLOWS_DIR / name for name in expected]
     originals: dict[Path, tuple[bytes, int]] = {}
-    for path in [*(WORKFLOWS_DIR / name for name in expected), *removals]:
+    for path in [*destinations, *removals]:
         if path.exists():
             originals[path] = (path.read_bytes(), path.stat().st_mode & 0o777)
+
+    # The destinations that did not exist before the publication. Restoring the
+    # originals is not enough for them: a file that was not there before cannot be
+    # restored, it has to be removed again - otherwise a publication that failed
+    # half way leaves a workflow behind that no source declares.
+    created = [path for path in destinations if path not in originals]
 
     staged: list[tuple[Path, Path]] = []
     written: list[str] = []
@@ -165,18 +173,69 @@ def publish(generated: Path) -> list[str]:
             os.replace(temporary, destination)
             written.append(destination.name)
     except BaseException as error:
-        for temporary, _ in staged:
+        problems = rollback(staged, originals, created)
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            # An interruption is not a failure of the publication: it is reported
+            # as it is, but a rollback that did not restore the original state is
+            # never left unmentioned.
+            if problems:
+                error.add_note(f"The rollback did not restore the original state: {'; '.join(problems)}")
+            raise
+        if problems:
+            raise GeneratorError(
+                f"The publication failed and the rollback did not restore the original state: "
+                f"{error} ({'; '.join(problems)})"
+            ) from error
+        raise GeneratorError(f"The publication failed and was rolled back: {error}") from error
+    return written
+
+
+def rollback(
+    staged: list[tuple[Path, Path]],
+    originals: dict[Path, tuple[bytes, int]],
+    created: list[Path],
+) -> list[str]:
+    """Restore the working directory after a failed publication.
+
+    The staged temporary files are removed, the files the publication created are
+    removed again and the files that existed before are restored with their
+    original content and their original mode.
+
+    The problems of the rollback itself are returned instead of raised: a caller
+    that reports a successful rollback while the working directory still differs
+    from the original state is worse than a failure.
+    """
+    problems: list[str] = []
+
+    for temporary, _ in staged:
+        try:
             temporary.unlink(missing_ok=True)
-        for path, (content, mode) in originals.items():
+        except OSError as error:
+            problems.append(f"{temporary.name}: {error}")
+
+    for path in created:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            problems.append(f"{path.name}: {error}")
+
+    for path, (content, mode) in originals.items():
+        try:
             handle, temporary = tempfile.mkstemp(dir=WORKFLOWS_DIR, suffix=".restore.tmp")
+        except OSError as error:
+            problems.append(f"{path.name}: {error}")
+            continue
+        try:
             with os.fdopen(handle, "wb") as stream:
                 stream.write(content)
             os.chmod(temporary, mode)
             os.replace(temporary, path)
-        if isinstance(error, (KeyboardInterrupt, SystemExit)):
-            raise
-        raise GeneratorError(f"The publication failed and was rolled back: {error}") from error
-    return written
+        except OSError as error:
+            problems.append(f"{path.name}: {error}")
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+
+    return problems
 
 
 def check(generated: Path) -> int:
