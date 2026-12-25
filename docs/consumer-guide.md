@@ -272,7 +272,8 @@ The required atomicity and liveness:
 - **`releaseClaims` must not lose work.** A stale lease is a no-op; the outbox operation and
   its stable patch id survive.
 - **`confirmPulledDocument` records that the server state is now the local state.** It is
-  called after the engine has applied an inbound document, so the shadow may be confirmed
+  called after the engine has applied an inbound document or has seen an event that is
+  already represented in the local state, so the shadow may be confirmed
   as up to date with the server. The adapter verifies the lease atomically and reports
   `ScopeGone` for a stale lease (and then changes nothing), `Superseded` when a newer
   confirmed version already exists (and then changes nothing), and `Confirmed` when the
@@ -307,6 +308,11 @@ events of a page in the order the server sent them.
 - The outcomes are: `Applied`, `Skipped` and `Superseded` are safe and let the cursor
   advance; `RetryableFailure`, `Corrupt`, `Unsupported` and `ScopeGone` hold the
   cursor at the last safe checkpoint.
+- `Superseded` means the state of the event is already in the local state, which includes
+  the redelivery of an event that was already applied (the local version is then at least
+  the version of the event). Such an event still confirms the shadow: a crash between the
+  apply and the confirmation is recovered by the redelivery. `Skipped` means the event was
+  deliberately not applied and confirms nothing.
 
 ### The clocks
 

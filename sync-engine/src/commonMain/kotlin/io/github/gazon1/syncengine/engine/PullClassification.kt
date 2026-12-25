@@ -21,7 +21,9 @@ internal sealed interface PullClassification {
     /**
      * A newer version of the document was already applied, so this event is
      * obsolete. The change is in the local state, and the event is not needed
-     * again.
+     * again. This is also the outcome of the redelivery of an event that was
+     * already applied: the state of the event is already represented in the
+     * local state, equal versions included.
      */
     data object Superseded : PullClassification
 

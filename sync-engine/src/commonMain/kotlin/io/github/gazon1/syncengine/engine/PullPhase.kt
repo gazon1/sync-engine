@@ -98,13 +98,16 @@ public data class PullResult(
  * validating the captured scope incarnation lease in its own transaction; commit
  * validates the same captured lease.
  *
- * The confirmed shadow state follows the server: after an event was applied,
- * the phase asks the storage to confirm the state the server holds for that
- * document, so that the next outbound diff is taken against the server's state
- * and not against a stale one. The confirmation is a separate durable
- * operation: a crash between the apply and the confirmation replays the event
- * and confirms it again, and the confirmation is idempotent. A deleted event
- * and an event without a document confirm nothing.
+ * The confirmed shadow state follows the server: after an event was applied
+ * or superseded, the phase asks the storage to confirm the state the server
+ * holds for that document, so that the next outbound diff is taken against the
+ * server's state and not against a stale one. The confirmation is a separate
+ * durable operation: a crash between the apply and the confirmation replays
+ * the event and confirms it again, and the confirmation is idempotent. A
+ * superseded event confirms as well, because the redelivery of an event that
+ * was already applied is exactly the case in which the confirmation was lost.
+ * A deleted event and an event without a document confirm nothing, and so does
+ * a deliberately skipped event.
  *
  * Cursor handling: the request cursor is null only when the adapter has no stored
  * cursor (the adapter's authoritative initial position, never an error). A page's
@@ -375,7 +378,9 @@ public class PullPhase(
     /**
      * The classification of one applied event.
      *
-     * An applied event also refreshes the confirmed shadow state, and that
+     * An applied event also refreshes the confirmed shadow state, and so does
+     * a superseded one: the state of a superseded event is already in the
+     * local state, and the confirmed state of the server has to follow it. The
      * refresh can fail in exactly one way that matters here: the scope is
      * gone. A scope that is gone is a scope that cannot hold anything, so the
      * event is classified as [PullClassification.ScopeGone] and the pull stops
@@ -388,7 +393,13 @@ public class PullPhase(
         outcome: ApplyOutcome,
     ): PullClassification {
         val classification = outcome.classification()
-        if (classification !is PullClassification.Applied) return classification
+        if (classification !is PullClassification.Applied &&
+            classification !is PullClassification.Superseded
+        ) {
+            // A safe skip is not a confirmation: the consumer deliberately did
+            // not apply the event, so there is no local state to confirm.
+            return classification
+        }
         return when (confirmShadow(scope, lease, event)) {
             // The confirmed state follows the server, or the shadow already
             // held a newer confirmed version and was left alone. Either way the

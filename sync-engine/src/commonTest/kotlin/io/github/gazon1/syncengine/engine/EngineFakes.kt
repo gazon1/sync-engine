@@ -555,8 +555,11 @@ internal class InMemoryApplier(
 
         if (idempotent && event.eventId in appliedEventIds) {
             // Duplicate delivery after a crash/replay: the applier already applied
-            // this event, so it is detected and skipped idempotently.
-            return ApplyOutcome.Skipped
+            // this event, so it is detected and reported as superseded: the state
+            // of the event is already in the local state. A superseded event is
+            // not a safe skip: it still confirms the confirmed shadow state of
+            // the server, because the confirmation may be what was lost.
+            return ApplyOutcome.Superseded
         }
 
         val result = outcome
