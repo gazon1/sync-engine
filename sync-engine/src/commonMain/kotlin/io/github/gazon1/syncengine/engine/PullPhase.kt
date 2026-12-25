@@ -30,8 +30,9 @@ public enum class PullStatus {
     /**
      * The cursor was held at the last safe checkpoint; a page was invalid
      * (including null/non-advancing cursor progress), an event outcome was
-     * unsafe, the page limit was reached with more pages remaining, or a commit
-     * failed while the lease remained current.
+     * unsafe, the page limit was reached with more pages remaining, a commit
+     * failed while the lease remained current, or a fetch failed after at least
+     * one page had already been committed in this cycle.
      */
     HELD,
 
@@ -99,6 +100,7 @@ public class PullPhase(
         var received = 0
         var applied = 0
         var pages = 0
+        var hasCommittedPage = false
 
         while (pages < maxPages) {
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
@@ -121,9 +123,10 @@ public class PullPhase(
                             "scope-gone",
                         )
                     }
-                    // Fetch failure mutates no app state and advances no cursor.
+                    // Fetch failure after a committed page leaves a partial cycle
+                    // with durable progress; before any commit it is a full failure.
                     return PullResult(
-                        PullStatus.FAILED,
+                        if (hasCommittedPage) PullStatus.HELD else PullStatus.FAILED,
                         received,
                         applied,
                         pages,
@@ -239,6 +242,7 @@ public class PullPhase(
                         "commit-failed:${e.message ?: e::class.simpleName}",
                     )
                 }
+                hasCommittedPage = true
                 cursor = nextCursor
             }
 

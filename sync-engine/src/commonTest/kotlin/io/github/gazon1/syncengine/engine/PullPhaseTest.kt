@@ -5,6 +5,7 @@ import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -54,6 +55,136 @@ class PullPhaseTest {
             assertEquals(2, store.commitCount)
             assertTrue(applier.calls.all { it.lease == lease1 })
             assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchFailureBeforeFirstCommitReturnsFailedAndKeepsCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullException = RuntimeException("first fetch failed")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals("pull-failure:first fetch failed", result.reasonCode)
+            assertEquals(0, result.received)
+            assertEquals(0, result.applied)
+            assertEquals(1, result.pages)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertTrue(applier.calls.isEmpty())
+        }
+
+    @Test
+    fun fetchFailureAfterOneCommitReturnsHeldAndKeepsCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            var fetchCount = 0
+            transport.onPull = { _, _ ->
+                fetchCount++
+                if (fetchCount == 2) {
+                    transport.pullException = RuntimeException("second fetch failed")
+                }
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("pull-failure:second fetch failed", result.reasonCode)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(2, result.pages)
+            assertEquals(2, transport.pullCalls.size)
+            assertEquals(listOf("c0", "c1"), transport.pullCalls.map { it.first!!.value })
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchFailureAfterMultipleCommitsReturnsHeldAndKeepsLastCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            transport.pullPages.add(page(testEvent("e2"), next = "c2", hasMore = true))
+            var fetchCount = 0
+            transport.onPull = { _, _ ->
+                fetchCount++
+                if (fetchCount == 3) {
+                    transport.pullException = RuntimeException("third fetch failed")
+                }
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("pull-failure:third fetch failed", result.reasonCode)
+            assertEquals(2, result.received)
+            assertEquals(2, result.applied)
+            assertEquals(3, result.pages)
+            assertEquals(3, transport.pullCalls.size)
+            assertEquals(
+                listOf("c0", "c1", "c2"),
+                transport.pullCalls.map { it.first!!.value },
+            )
+            assertEquals(2, store.commitCount)
+            assertEquals(SyncCursor("c2"), store.committed)
+            assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchFailureWithStaleLeaseAfterCommitReturnsScopeGone() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            var fetchCount = 0
+            transport.onPull = { _, _ ->
+                fetchCount++
+                if (fetchCount == 2) {
+                    store.liveLease = lease2
+                    transport.pullException = RuntimeException("fetch failed after scope switch")
+                }
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals("scope-gone", result.reasonCode)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(2, result.pages)
+            assertEquals(2, transport.pullCalls.size)
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchCancellationIsRethrownWithoutCommit() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullException = CancellationException("cancelled fetch")
+
+            assertFailsWith<CancellationException> {
+                phase(transport, store, applier).run(testScope)
+            }
+
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertTrue(applier.calls.isEmpty())
         }
 
     @Test
