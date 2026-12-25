@@ -12,9 +12,13 @@ the extracted library has a traceable disposition. A disposition is one of:
 
 The source of the source tests is the SingularityApp repository at commit
 `1a8914b5bdeb5adb428a70e70c1113abdea68743` and the pull request
-[#3944](https://github.com/gazon1/sing/pull/3944) at commit
-`1dd62bbf829a9b3ac39228c2b61469312d4220bd`. The tests of this repository live in the
-`commonTest` source sets of the two production modules.
+[#3944](https://github.com/gazon1/sing/pull/3944), which was merged with head commit
+`abcc913996a521f3e9cbc8386e0d93504d646a9e`. The inventory of this matrix is the test
+directory of that merged commit:
+`shared/src/jvmTest/kotlin/com/singularity/todo/core/sync` at `abcc9139`. Every test file
+of that directory has a disposition below, either in a row of its own or in a row that
+names it. The tests of this repository live in the `commonTest` source sets of the two
+production modules.
 
 No source assertion was weakened to make the extraction pass. Where a design decision of the
 library differs from the source application, the difference is documented in the row and
@@ -50,6 +54,11 @@ covered by a test here.
 | `PullPhaseProfileTombstoneTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The tombstone of a profile is consumer behavior. |
 | `SyncBootstrapperDispatchTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The DocType dispatch table is consumer behavior. The library's counterpart is the unsupported-event classification: `PullCursorHoldsAtUnreadableEventTest.anUnsupportedEventHoldsTheCursorWithoutADeadLetter`. |
 | `SyncBinaryWirePullTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The binary wire codec and the JSON/Protobuf parity evidence stay with the consumer's codec. The library tests the decoded contract values: `ContractSerializationTest`. |
+| `ApplyOutcomeArmsTest` | PORTED | `PortContractTest.unsafeApplyOutcomesAreDistinctAndCarryReasonCodes`. The arms of the apply outcome are exactly the cursor decision: only `Applied`, `Skipped` and `Superseded` advance the cursor, and there is no conflict arm on this path - the conflict belongs to the push outcome: `PushOutcomeTest.conflictIsNotTerminalRejection`. |
+| `BuildPatchDiffTest` | PORTED | `HlcAndPatchTest.diffProducesSetForChangedAndAddedAndUnsetForRemoved`, `HlcAndPatchTest.explicitNullIsSetNotUnsetAndMissingFieldIsNoOperation`. The builder diffs against the fields the caller passes as confirmed (`SyncPatchBuilder.diffOperations`); the promotion of the in-flight fields to the confirmed state is the settlement: `PushPhaseTest.acceptedOutcomePromotesInFlightFieldsToConfirmedShadow`. The DocType registry, the field allowlist and the app models stay in SingularityApp. |
+| `PullEventHandlerTest` | RETAINED_IN_SING_INTEGRATION | The handlers of the application documents. The library delegates every event to the consumer's applier: `SyncEventApplier.apply`. |
+| `SyncPullDeletedProfileApplyTest` | PORTED | The portable part is the incarnation guard: a late inbound write cannot settle and cannot advance the cursor of a deleted or recreated scope - `PullPhaseTest.staleLeaseDuringApplyReturnsScopeGoneAndDoesNotCommit`, `PullPhaseTest.staleLeaseAtCommitIsRejectedAndCursorDoesNotAdvance`. The tombstone of a deleted profile and the target document of the application stay in SingularityApp. |
+| `SyncProtocolTest`, `SyncApiClientTest` | RETAINED_IN_SING_INTEGRATION | The wire protocol and the Supabase client of the application. The library talks to the `SyncTransport` port and never sees a wire format. |
 
 ## The push phase of the source application
 
@@ -79,6 +88,14 @@ covered by a test here.
 | `PushPhaseProfileDeletedTest` - *a patch refused with profile_deleted is shelved and not retried* | PORTED | `PushPhaseTest.terminalRejectionDeadLettersAsNonReturnableKind`, `PushPhaseTest.terminalRejectionForAccountScopePatchDeadLettersUnderOriginalScope`. The reason code of the refusal is the consumer's text; the library keeps the operation identity, the scope and the dead-letter kind. |
 | `PushPhaseProfileDeletedTest` - *another terminal error is shelved under its own reason* | PORTED | `PushPhaseTest.validOutboundShelvingStoresDeadLetterRemovesOutboxAndClearsMarker` |
 | `PushPhaseDeadLetterTest` | PORTED | `PushPhaseTest.retryBudgetExhaustionDeadLettersAsReturnableRetryKind`, `PushPhaseTest.terminalRejectionDeadLettersAsNonReturnableKind`, `PushPhaseTest.shelvingWithMissingOutboxDoesNotMutateState`, `PushPhaseTest.shelvingWithMissingShadowDoesNotRemoveOutboxOrDeadLetter`, `PushPhaseTest.shelvingWithNullInFlightMarkerDoesNotDeadLetterOrRemoveOutbox` |
+| `PatchRetryPolicyTest` | PORTED | The budget and its exhaustion are library policy: `PushPhaseTest.retryBudgetExhaustionDeadLettersAsReturnableRetryKind`, `PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`. The exponential delay, its cap and the configuration of the delay are the scheduling policy of the consumer. |
+| `SyncOutboxExhaustionTest` | PORTED | `PushPhaseTest.retryBudgetExhaustionDeadLettersAsReturnableRetryKind`, `PushPhaseTest.retryBudgetExhaustionForAccountScopePatchDeadLettersUnderOriginalScope`. The shelved patch keeps its own scope and its own identity. |
+| `SyncTerminalRejectionTest` | PORTED | `PushPhaseTest.terminalRejectionDeadLettersAsNonReturnableKind`, `PushPhaseTest.validOutboundShelvingStoresDeadLetterRemovesOutboxAndClearsMarker`. The projection of a refusal as unsent work is the status of the application. |
+| `SyncOutboxClaimFakeTest` | RETAINED_IN_SING_INTEGRATION | The claim token of the Room DAO of the application. The library's counterpart is the claim boundary and the release of a claim: `PushPhaseTest.cancellationReleasesClaimsWithoutLosingOutboxWork`, `PushPhaseTest.claimOutboxRejectsStaleLeaseAtStorageBoundaryAndLeavesNewIncarnationWork`. |
+| `SyncOutboxRestartTest` | RETAINED_IN_SING_INTEGRATION | The durability of an offline edit in the Room outbox of the application. The library's restart determinism: `PullPhaseStagesTest.aRestartAfterACommitFailureReplaysTheEventsAndThenCommits`. |
+| `SyncShelfReturnTest` | RETAINED_IN_SING_INTEGRATION | The shelf of the application and the transaction that returns a shelved patch to the queue. The library's counterpart is the returnable dead-letter kind: `PushPhaseTest.retryBudgetExhaustionDeadLettersAsReturnableRetryKind`. |
+| `SyncShelfVisibilityTest` | RETAINED_IN_SING_INTEGRATION | The projection of the pending work of the application. |
+| `SyncShelfWriteCostTest` | RETAINED_IN_SING_INTEGRATION | The write cost of the Room shelf of the application. The library owns no persistence and writes no shelf. |
 
 ## The engine and the coordinator of the source application
 
@@ -122,6 +139,8 @@ covered by a test here.
 | `SyncEngineEnqueueReportsFailureTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The enqueue API and the reporting policy are consumer behavior. |
 | `DroppedResultIsReportedTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The architecture rule about unreported `Result` values is an application rule; the library has no `Result` type. |
 | `SyncContractIsTheSourceOfTruthTest` | RETAINED_IN_SING_INTEGRATION | The wire conformance of the Supabase client and the document types of the application. The library's counterpart is the stable, serializable contract: `ContractSerializationTest`, `ContractSerializationTest.syncValueUsesStableShortDiscriminators`, `ContractSerializationTest.allRecordsAndMessagesRoundTrip` |
+| `SyncEngineIntegrationTest` | PORTED | The portable scenarios of the cycle orchestration: `CoordinatorAndEngineTest.concurrentTriggersCoalesceAndCyclesNeverOverlap`, `ScopeChangeDuringPushTest.anIncarnationChangeDuringAnInFlightPushCannotSettleTheOldWork`, `PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`, `PushCycleBoundaryTest.twoConcurrentPushesNeverSendTheSameRecordTwice`. The `lastSuccessfulSyncAt` status and the enqueue API of the application stay in SingularityApp. |
+| `SyncRepositoryCloseTest` | RETAINED_IN_SING_INTEGRATION | The lifecycle of the application repository. The library has no lifecycle: the caller owns the scope of the cycle. |
 
 ## The outbox service of the source application
 
@@ -144,6 +163,8 @@ covered by a test here.
 | `HlcFactoryReadinessTest` - *a merge before the clock is loaded says what was missing* | PORTED | `HlcAndPatchTest.tockMergesRemotePhysicalTimeAndCounter` |
 | `HlcFactoryReadinessTest` - *a node id that cannot be read fails the readiness with its own cause* | INTENTIONALLY_NOT_APPLICABLE | The library never generates a node id: the consumer provides it and owns its persistence. The library's counterpart is the failure of the store: `HlcAndPatchTest.failedSaveDoesNotCountAsPersistedAndNextTickPersists`. |
 | `HlcFactoryPersistenceTest`, `HlcFactoryConcurrencyTest`, `HlcStoreTest`, `HlcDriftIsNeverCorrectedTest` | PORTED | `HlcAndPatchTest.persistedStateReloadsAndContinuesMonotonicallyAcrossRestart`, `HlcAndPatchTest.concurrentSavesSerializeSoOlderTimestampNeverOverwritesNewer`, `HlcAndPatchTest.tockRemoteBehindIncrementsLocalCounter`, `HlcAndPatchTest.persistedTimestampsUseWallClockNotMonotonic` |
+| `HlcTest` | PORTED | `HlcAndPatchTest.tickResetsCounterWhenWallAdvancesAndIncrementsWithinSameMillis`, `HlcAndPatchTest.tockMergesRemotePhysicalTimeAndCounter`, `HlcAndPatchTest.tockEqualPhysicalTakesMaxCounterPlusOne`, `HlcAndPatchTest.tockRemoteBehindIncrementsLocalCounter`. The value itself is a serializable contract value: `ContractSerializationTest.allRecordsAndMessagesRoundTrip`. |
+| `HlcFactoryNodeIdFailureTest` | INTENTIONALLY_NOT_APPLICABLE | The library never mints a node id: the consumer provides it and owns its persistence. The library's counterpart is the failure of the store: `HlcAndPatchTest.failedSaveDoesNotCountAsPersistedAndNextTickPersists`. |
 
 ## The application composition of the source application
 
@@ -153,6 +174,32 @@ covered by a test here.
 | `SyncBootstrapperDispatchTest`, `SyncEngineProductionPullShadowTest`, `ProfileSnapshotBoundaryTest` | RETAINED_IN_SING_INTEGRATION | The production composition of SingularityApp (Room, Koin, the app's document types). |
 | `SyncBinaryWirePullTest`, `SyncBinaryWirePushTest`, `ProtobufSyncApiClientTest`, `SyncProtoMapperTest` | RETAINED_IN_SING_INTEGRATION | The wire codecs and the JSON/Protobuf parity evidence are consumer-owned. The library tests the decoded contract values only. |
 | `SyncStatusStatesTest`, `SyncPendingSummaryTest`, `SyncPhaseReporterTest`, `SyncRunnerTest`, `SyncWorkBudgetTest`, `SyncTransportSelectionTest` | RETAINED_IN_SING_INTEGRATION | The status, scheduling and transport selection of the application. |
+
+## The remaining tests of the source application
+
+The tests below describe the application, not the library. They are named here so that the
+inventory of the merged source commit is complete and every file has a disposition.
+
+| Source test | Disposition | Here |
+| --- | --- | --- |
+| `DelayLoopSyncPeriodicTriggerTest`, `DeviceRegistrationServiceTest`, `SyncEngineDeviceRegistrationTest`, `SyncCapabilitiesTest`, `SyncCapabilitiesDeviceRegistryTest` | RETAINED_IN_SING_INTEGRATION | The scheduling, the device registration and the capability negotiation of the application. The library schedules nothing and registers no device. |
+| `DocumentMergeForEveryTypeTest`, `DocumentMergeTest`, `ProjectDocumentWriteTest`, `TaskDocumentApplyTest`, `TaskDocumentPartsTest`, `TaskToJsonProbeTest`, `TaskWireFieldNamesTest` | RETAINED_IN_SING_INTEGRATION | The document model, the merge semantics and the wire names of the application types. The library carries no application model: it applies the events the consumer hands it. |
+| `SeedPlannerTest`, `ServerRowAsDocumentTest`, `SharedSyncServerMergeTest`, `SharedSyncServerSelfCheckTest` | RETAINED_IN_SING_INTEGRATION | The seeding and the server-side checks of the application. |
+| `SyncAuthBridgeTest`, `SyncIdentityMapperTest`, `SyncIngressConfigTest`, `SyncFieldAllowlistExportTest`, `SyncPatchBuilderUnknownFieldTest` | RETAINED_IN_SING_INTEGRATION | The authentication bridge, the identity mapping, the ingress configuration and the field allowlist of the application. The library derives the server identity from the session of the transport and never from a local id. |
+| `SyncDaoGuardContractTest`, `SyncDeadLetterDaoStatementsTest`, `SyncDeadLetterProfileTest` | RETAINED_IN_SING_INTEGRATION | The SQL statements and the guards of the Room database of the application. The library owns no SQL. |
+| `FakeSyncAuthBridge`, `FakeSyncPrefs`, `FakeSyncRepository`, `InMemorySyncPrefs`, `SyncBinaryWireTransport`, `SyncEngineFakes`, `SyncEngineTestFactory`, `SyncReliabilityFixture`, `SyncReliabilitySeed`, `TestUtils` | RETAINED_IN_SING_INTEGRATION | The fakes and the fixtures of the application. The reusable deterministic fakes of the library live in the `commonTest` source sets of the two production modules and are not published. |
+
+## The coordination with the source application
+
+The reusable clock and the stage-owned diagnostics of this repository are the only clock and
+the only diagnostics contract of the extraction. The application owns its adapter-side
+diagnostics and reuses this vocabulary instead of creating a second one:
+
+| Source item | Disposition | Here |
+| --- | --- | --- |
+| [SingularityApp #3941](https://github.com/gazon1/sing/issues/3941) - *correlate sync cycles and operation diagnostics* | RETAINED_IN_SING_INTEGRATION | The application emits its adapter-side events with the vocabulary of this repository: `SyncDiagnostics`, `SyncDiagnosticEvent`, `WallClock` and `MonotonicClock`. The library-side events are `DiagnosticsAndTimeTest.oneCycleIdCorrelatesTheCoordinatorThePushAndThePullEvents`. The issue is open, so no application pull request links to this repository yet. |
+| [SingularityApp #3942](https://github.com/gazon1/sing/issues/3942) - *expose a redacted read-only sync diagnostic report* | RETAINED_IN_SING_INTEGRATION | The user-facing report of the application. The library guarantees that its events carry no credential, no owner or profile id and no payload: `DiagnosticsAndTimeTest.noEventCarriesCredentialsOwnerIdentifiersOrPayloads`. The issue is open, so no application pull request links to this repository yet. |
+| [SingularityApp #3968](https://github.com/gazon1/sing/issues/3968) - *make sync engine time deterministic and injectable* | INTENTIONALLY_NOT_APPLICABLE | This issue was closed as a duplicate of the reusable clock ownership of this repository. The clock ports live in `sync-contract`: `WallClock`, `MonotonicClock`. No application-side engine clock was created. |
 
 ## The cursor commit timing of the pull phase
 

@@ -154,9 +154,14 @@ val engine = SyncEngine(
         diagnostics = diagnostics,
         monotonicClock = monotonicClock,
     ),
+    monotonicClock = monotonicClock,
     diagnostics = diagnostics,
 )
 ```
+
+This is the construction of the independent consumer of this repository, so the quick start
+is the code that actually runs:
+[`LocalConsumerScenario`](../samples/local-consumer/consumer-jvm/src/main/kotlin/sample/local/consumer/LocalConsumerScenario.kt).
 
 Every collaborator is a required parameter. There is no registry, no service locator and no
 default implementation: a consumer that does not supply an applier cannot apply events.
@@ -375,34 +380,43 @@ and never enters an event.
 
 ## Guarantees
 
-- The cursor advances only after the changes it covers were safely applied.
-- Fetch and apply are separate phases; a fetch never mutates the local state.
-- The events of a page are applied in the order of the server.
-- A stale in-flight response can neither confirm nor clear a newer in-flight patch.
-- A stale lease can neither mutate nor advance a recreated scope.
-- A cancelled cycle is not a successful commit and loses no claimed work.
-- A retry preserves the operation identity, the original scope and the retry budget.
-- The diagnostics of a cycle can never change its outcome.
+Every guarantee links to the test that proves it.
+
+| Guarantee | Evidence |
+| --- | --- |
+| The cursor advances only after the changes it covers were safely applied. | [`PullPhaseTest.safeEventsCommitCursorAndHasMoreFetchesFromNewCursor`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseTest.kt), [`PullPhaseStagesTest.theStagesRunInTheOrderFetchValidateApplyCommit`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseStagesTest.kt) |
+| Fetch and apply are separate phases; a fetch never mutates the local state. | [`PullPhaseStagesTest.anInvalidPageIsRejectedAfterTheFetchAndBeforeAnyApply`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseStagesTest.kt) |
+| The events of a page are applied in the order of the server. | [`PullCursorHoldsAtUnreadableEventTest.theEventsBeforeAnUnreadableEventAreAppliedButNotCommitted`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullCursorHoldsAtUnreadableEventTest.kt) |
+| A stale in-flight response can neither confirm nor clear a newer in-flight patch. | [`PushPhaseTest.staleInFlightResponseCannotConfirmNewerShadow`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PushPhaseTest.staleAcceptedResponseCannotSettleShadowWithNullInFlightMarker`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
+| A stale lease can neither mutate nor advance a recreated scope. | [`PullPhaseTest.staleLeaseAtCommitIsRejectedAndCursorDoesNotAdvance`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseTest.kt), [`PushPhaseTest.claimOutboxRejectsStaleLeaseAtStorageBoundaryAndLeavesNewIncarnationWork`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
+| A cancelled cycle is not a successful commit and loses no claimed work. | [`PushPhaseTest.cancellationReleasesClaimsWithoutLosingOutboxWork`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PullPhaseTest.fetchCancellationIsRethrownWithoutCommit`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseTest.kt) |
+| A retry preserves the operation identity, the original scope and the retry budget. | [`PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PushPhaseTest.mixedScopeDeliveryUnknownRetainsOriginalScopesForSafeRetry`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
+| The same document id in different scopes never collides. | [`PushPhaseTest.sameDocumentIdInDifferentScopesIsIsolated`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`ScopeLeaseTest.recordsWithSameDocumentIdInDifferentScopesAreNotEqual`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/ScopeLeaseTest.kt) |
+| Two concurrent triggers never run overlapping cycles, and two concurrent pushes never send the same record twice. | [`CoordinatorAndEngineTest.concurrentTriggersCoalesceAndCyclesNeverOverlap`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/CoordinatorAndEngineTest.kt), [`PushCycleBoundaryTest.twoConcurrentPushesNeverSendTheSameRecordTwice`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
+| A record enqueued while a push is in flight belongs to the next cycle. | [`PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
+| The diagnostics of a cycle can never change its outcome. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
 
 ## Non-guarantees
 
-- There is no page-wide transaction across the applier and the cursor store.
-- There is no ordering guarantee between the writes of different consumers of the same
-  documents; the applier owns the merge semantics.
-- There is no guarantee that a `DeliveryUnknown` patch was not applied by the server.
-- There is no global order of the pushes of two different scopes.
-- The library does not retry the transport: the adapter decides whether a failure is
-  retryable, and the engine only classifies the outcome of the response.
+| Non-guarantee | Evidence |
+| --- | --- |
+| There is no page-wide transaction across the applier and the cursor store. | [`PullPhaseStagesTest.aCommitFailureLeavesTheAppliedEventsUncommittedAndReplayable`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseStagesTest.kt) |
+| There is no ordering guarantee between the writes of different consumers of the same documents; the applier owns the merge semantics. | The applier is a consumer port: [`SyncEventApplier.apply`](../sync-contract/src/commonMain/kotlin/io/github/gazon1/syncengine/contract/SyncPorts.kt) |
+| There is no guarantee that a `DeliveryUnknown` patch was not applied by the server. | [`PushOutcomeTest.ambiguousDeliveryIsNotSuccessRetryableOrTerminalRejection`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/PushOutcomeTest.kt) |
+| There is no global order of the pushes of two different scopes. | [`PushPhaseTest.staleMixedScopeResponseDoesNotAffectValidNeighborRecord`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
+| The library does not retry the transport: the adapter decides whether a failure is retryable, and the engine only classifies the outcome of the response. | [`PushPhaseTest.deliveryUnknownFromTransportExceptionPreservesIdAndIsNotSuccessOrRejection`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
 
 ## Known limitations
 
 - The pull phase commits the cursor per page. The replay window is therefore the last
   page, not the whole cycle; see
-  [the traceability matrix](architecture/source-test-traceability.md#the-cursor-commit-timing-of-the-pull-phase).
+  [the traceability matrix](architecture/source-test-traceability.md#the-cursor-commit-timing-of-the-pull-phase)
+  and [`PullPaginationTest.thePageLimitIsPerCycleAndTheNextCycleResumesFromTheCommittedCursor`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPaginationTest.kt).
 - The scope of a cycle is the active profile; a push may additionally include the
   same-owner account scope, but the engine has no account-selection policy of its own.
 - The page limit of a cycle is a bound, not a guarantee: a feed that is always busy is
-  pulled again in the next cycle from the committed cursor.
+  pulled again in the next cycle from the committed cursor
+  ([`PullPaginationTest.aCycleThatReachesThePageLimitIsNeverReportedAsCommitted`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPaginationTest.kt)).
 
 ## Testing a consumer
 
