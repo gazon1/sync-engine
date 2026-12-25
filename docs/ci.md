@@ -78,8 +78,10 @@ The workflow is serialised per branch and never cancels a running release.
 The workflows use the least privilege they need:
 
 * the dry run and the read-only jobs use `contents: read`;
-* the publication uses `contents: write` because it pushes the release commit, the tag and the
-  GitHub Release;
+* the publication uses `contents: write` because it creates the GitHub Release; the release
+  commit and the release tag are pushed with the repository-scoped deploy key of the release
+  credential, which is write-only and cannot use the API (see
+  [docs/releasing.md](releasing.md), "Release credential");
 * no release credential is available to a pull request, in particular not to a fork.
 
 There is no Maven Central, Sonatype, signing or GitHub Packages credential anywhere in the CI.

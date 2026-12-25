@@ -343,6 +343,45 @@ async function main() {
         );
     });
 
+    await test("the release publishes with a repository-scoped deploy key", () => {
+        const workflow = read(".github/workflows/semantic-release.yml");
+        const dryRun = workflow.slice(
+            workflow.indexOf("  dry-run:"),
+            workflow.indexOf("  release:")
+        );
+        const publication = workflow.slice(workflow.indexOf("  release:"));
+
+        // The release commit and the release tag are pushed with the deploy key of the
+        // repository: a commit pushed with the workflow token can never satisfy the
+        // required "CI gate" check of the protected branch, because GitHub runs no
+        // workflows for pushes made with that token.
+        assert.match(publication, /secrets\.RELEASE_DEPLOY_KEY/);
+        assert.match(publication, /core\.sshCommand/);
+        assert.match(
+            publication,
+            /git remote set-url origin "git@github\.com:\$\{\{ github\.repository \}\}\.git"/
+        );
+        // No workflow credential may remain able to push the release.
+        assert.match(publication, /persist-credentials: false/);
+        assert.match(publication, /extraheader/);
+
+        // The dry run writes nothing and therefore gets no secret at all, and no pull
+        // request - in particular no fork - can reach a release credential.
+        assert.doesNotMatch(dryRun, /secrets\./);
+        assert.doesNotMatch(workflow, /pull_request:/);
+
+        // The GitHub Release itself is still created with the workflow token.
+        assert.match(publication, /GITHUB_TOKEN: \$\{\{ github\.token \}\}/);
+
+        // The credential model and the deviation from the reference implementation are
+        // documented, not left to the workflow file.
+        const releasing = read("docs/releasing.md");
+        assert.match(releasing, /RELEASE_DEPLOY_KEY/);
+        assert.match(releasing, /deploy key/i);
+        assert.match(releasing, /Required status check "CI gate" is expected/);
+        assert.match(read("docs/adr/0003-jitpack-semantic-release.md"), /deploy key/i);
+    });
+
     await test("the release policy is documented, including the pre-1.0 policy", () => {
         const releasing = read("docs/releasing.md");
         assert.match(releasing, /Conventional Commits/);

@@ -45,9 +45,11 @@ adapted, not redesigned. The relevant differences between the two repositories a
 5. **Only the two production artifacts are published.** `:sync-testkit`, `:examples` and `:docs`
    stay unpublished.
 6. **The publication is guarded.** The release runs only from a push to `main`, only after the
-   required `CI gate` status check succeeded, and only with `contents: write`. A manual run is a
-   dry run. The release state is resolved and verified again immediately before the release, so
-   a rerun is idempotent and an unfinished release is recovered instead of duplicated.
+   required `CI gate` status check succeeded. The release commit and the release tag are pushed
+   with a repository-scoped deploy key, the GitHub Release is created with `contents: write`. A
+   manual run is a dry run. The release state is resolved and verified again immediately before
+   the release, so a rerun is idempotent and an unfinished release is recovered instead of
+   duplicated.
 7. **A release is not valid until an external consumer resolved it.** The release workflow
    verifies the published tag from a standalone Gradle build that resolves the artifacts from
    `https://jitpack.io` only.
@@ -68,9 +70,14 @@ adapted, not redesigned. The relevant differences between the two repositories a
 * the breaking-change rule stays `major` below `1.0.0`, while every document states that the API
   is pre-stable;
 * the reference implementation published from a GitHub App installation token; this repository
-  uses the workflow's own `GITHUB_TOKEN`, because JitPack builds the tag on demand and no
-  tag-triggered workflow is needed. The consequence - a tag pushed with `GITHUB_TOKEN` does not
-  trigger other workflows - is documented in `docs/releasing.md`.
+  publishes from a repository-scoped **deploy key** instead. The reason is the branch protection
+  of `main`: a commit pushed with `GITHUB_TOKEN` never carries the required `CI gate` status
+  check, because GitHub does not run workflows for pushes made with `GITHUB_TOKEN`, so the
+  release commit could never land on the protected branch. A deploy key is write-only for this
+  repository, is allowed to push to the protected `main`, and does trigger workflows - the
+  release commit gets its own CI run, and the pushed tag can start tag-triggered workflows. The
+  deviation is documented in `docs/releasing.md` ("Release credential") and covered by the
+  release policy tests.
 
 ## Alternatives considered
 
@@ -88,6 +95,18 @@ adapted, not redesigned. The relevant differences between the two repositories a
 * **A `1.0.0` first release.** Rejected: the API is pre-stable, and the version number alone must
   not be read as a stability promise. The baseline tag makes the first automated version `0.1.1`
   or later.
+* **A GitHub App installation token** (as in the reference implementation). Rejected: an app has
+  to be registered by hand, and it grants far more than the release needs - it can read the
+  repository and use the API. A deploy key is write-only, is limited to this repository and
+  cannot be used outside a `git push`.
+* **Publishing the release commit with `GITHUB_TOKEN`.** Rejected: it cannot work on a protected
+  branch. GitHub does not run workflows for pushes made with `GITHUB_TOKEN`, so the release commit
+  has no `CI gate` status check, and every attempt to push it to `main` is rejected. The same
+  restriction makes a `GITHUB_TOKEN` pushed tag unable to trigger workflows.
+* **Opening a pull request for the release commit and merging it.** Rejected: the release would
+  depend on a merge that a person or a merge queue has to perform, and a pull request opened by
+  the workflow token does not trigger the CI that the merge needs. The release stays a single
+  automated path.
 
 ## Consequences
 
