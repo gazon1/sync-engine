@@ -17,8 +17,16 @@ public sealed interface SyncCycleResult {
 
     /** A cycle ran to completion (phases may have held or partially failed internally). */
     public data class Ran(
+        /** The summary of the push phase, or null when the cycle had no push. */
         val push: PushSummary?,
+        /** The result of the pull phase, or null when the cycle had no pull. */
         val pull: PullResult?,
+        /**
+         * The elapsed duration of the cycle in nanoseconds, or null when the
+         * engine was created without a monotonic clock. The duration comes from
+         * the monotonic clock, so a wall-clock rollback cannot make it
+         * negative.
+         */
         val durationNanos: Long?,
     ) : SyncCycleResult
 }

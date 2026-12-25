@@ -5,11 +5,27 @@ import kotlinx.serialization.Serializable
 /** An outbound patch for one document. [baseVersion] is null for a new document. */
 @Serializable
 public data class SyncPatch(
+    /**
+     * The stable identity of the operation. It survives every retry and
+     * identifies the operation in the outbox, in the push batch and in the
+     * settlement.
+     */
     val patchId: String,
+    /** The stable document-type key of the patched document. */
     val documentType: String,
+    /** The stable document id of the patched document. */
     val documentId: String,
+    /**
+     * The version the patch was built on, or null for a new document. A
+     * mismatch with the server version is a conflict, not a rejection.
+     */
     val baseVersion: Long?,
+    /** The field operations of the patch, in the order they apply. */
     val operations: List<PatchOperation>,
+    /**
+     * The HLC timestamp of the producer. It orders the operations of the
+     * producer and is never the time of a local read.
+     */
     val timestamp: HlcTimestamp,
 ) {
     init {
@@ -31,7 +47,9 @@ public data class SyncPatch(
  */
 @Serializable
 public data class SyncScopedPatch(
+    /** The local persistence scope the patch was recorded in. */
     val scope: SyncScope,
+    /** The patch itself. */
     val patch: SyncPatch,
 )
 
@@ -66,14 +84,39 @@ public enum class SyncEventKind {
  */
 @Serializable
 public data class SyncEvent(
+    /**
+     * The stable server identity of the event. The consumer adapter may encode
+     * the log position in it.
+     */
     val eventId: String,
+    /** The stable document-type key of the affected document. */
     val documentType: String,
+    /** The stable document id of the affected document. */
     val documentId: String,
+    /** The consumer-defined version of the document after the event. */
     val version: Long,
+    /** How the event changes the local document. */
     val kind: SyncEventKind,
+    /**
+     * The HLC timestamp of the producer, or null on legacy events that carry
+     * none.
+     */
     val timestamp: HlcTimestamp? = null,
+    /**
+     * The post-merge event value. An object represents the document; a
+     * non-object value is preserved so the adapter can classify it instead of
+     * losing it.
+     */
     val payload: SyncValue? = null,
+    /**
+     * The wire protocol version. The engine does not interpret it.
+     */
     val protocolVersion: Int = 1,
+    /**
+     * Wire metadata the engine does not interpret. The empty value has
+     * adapter-defined legacy semantics and is not the account scope of
+     * [SyncScope].
+     */
     val profileId: String = "",
 ) {
     init {
@@ -99,6 +142,10 @@ public data class SyncEvent(
  */
 @Serializable
 public data class SyncCursor(
+    /**
+     * The opaque cursor text. It is never parsed by the engine: the adapter
+     * owns its format and its meaning.
+     */
     val value: String,
 ) {
     init {
@@ -117,7 +164,19 @@ public data class SyncCursor(
  */
 @Serializable
 public data class PullPage(
+    /**
+     * The events of the page in server order. The engine applies them in this
+     * order and never reorders them.
+     */
     val events: List<SyncEvent>,
+    /**
+     * The position after the page, or null when the page advances nothing.
+     * It is used only after the page was safely committed.
+     */
     val nextCursor: SyncCursor?,
+    /**
+     * Whether the server has more to deliver. A page that claims more to come
+     * with a null or repeated cursor is a protocol error, not a no-op.
+     */
     val hasMore: Boolean,
 )

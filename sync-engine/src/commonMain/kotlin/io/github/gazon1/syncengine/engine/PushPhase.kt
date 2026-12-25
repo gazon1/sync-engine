@@ -31,10 +31,21 @@ public const val DEFAULT_PUSH_BATCH_LIMIT: Int = 100
 
 /** Summary of one push phase run, for tests and diagnostics. */
 public data class PushSummary(
+    /** The number of outbox records the phase handled. */
     val processed: Int,
+    /** The number of records the server accepted. */
     val accepted: Int,
+    /**
+     * The number of records that keep their identity and are retried later:
+     * a transient failure or an ambiguous delivery.
+     */
     val retried: Int,
+    /** The number of records that were shelved as dead letters. */
     val deadLettered: Int,
+    /**
+     * The number of claims that were released without a settlement, for
+     * example because the cycle was cancelled or the scope was lost.
+     */
     val releasedClaims: Int,
 )
 

@@ -49,10 +49,20 @@ public enum class PullStatus {
 
 /** Result of one pull phase run. */
 public data class PullResult(
+    /** The terminal state of the pull. */
     val status: PullStatus,
+    /** The number of events the server delivered. */
     val received: Int,
+    /**
+     * The number of events that were applied. It never exceeds [received].
+     */
     val applied: Int,
+    /** The number of pages the phase fetched. */
     val pages: Int,
+    /**
+     * A stable, non-sensitive code of the outcome, or null when the status
+     * needs no further explanation.
+     */
     val reasonCode: String? = null,
 )
 

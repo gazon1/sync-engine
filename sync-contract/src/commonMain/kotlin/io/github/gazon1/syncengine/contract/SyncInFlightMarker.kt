@@ -29,6 +29,11 @@ package io.github.gazon1.syncengine.contract
  * key/value pair settles the wrong shadow.
  */
 public data class SyncInFlightMarker(
+    /**
+     * The marker text the shadow of the claimed patch has to carry. For a
+     * claimed patch it is the patch id; the settlement compares it against the
+     * stored `SyncShadowRecord.inFlightPatchId` instead of trusting it.
+     */
     val value: String,
 ) {
     init {
