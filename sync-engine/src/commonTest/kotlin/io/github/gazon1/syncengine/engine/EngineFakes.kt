@@ -154,7 +154,9 @@ internal class InMemoryStorage : SyncStorage {
                         shadows[key] =
                             shadow.copy(
                                 confirmedVersion = outcome.serverVersion ?: shadow.confirmedVersion,
+                                confirmedFields = shadow.inFlightFields ?: shadow.confirmedFields,
                                 inFlightPatchId = null,
+                                inFlightFields = null,
                             )
                     }
                     outbox.remove(patchId)
@@ -169,7 +171,11 @@ internal class InMemoryStorage : SyncStorage {
                                 record.patch.documentType,
                                 record.patch.documentId,
                             )
-                        shadows[key] = shadow.copy(inFlightPatchId = null)
+                        shadows[key] =
+                            shadow.copy(
+                                inFlightPatchId = null,
+                                inFlightFields = null,
+                            )
                     }
                     outbox.remove(patchId)
                     claimed.remove(patchId)

@@ -18,6 +18,10 @@ public data class SyncOutboxRecord(
 
 /**
  * Shadow state used for patch coalescing and stale-response protection.
+ * [confirmedFields] is the state the server is known to hold. [inFlightFields]
+ * is the pending document the queued patch would produce, carried so the
+ * persistence adapter can store the exact pending state and promote it to
+ * confirmed on an accepted response without re-deriving it.
  * [inFlightPatchId] is the marker for the patch currently sent but not yet
  * settled; an older response must not confirm or clear a newer marker.
  */
@@ -29,6 +33,7 @@ public data class SyncShadowRecord(
     val confirmedVersion: Long?,
     val confirmedFields: Map<String, SyncValue>,
     val inFlightPatchId: String?,
+    val inFlightFields: Map<String, SyncValue>? = null,
 ) {
     init {
         require(documentType.isNotBlank()) { "documentType must not be blank" }
@@ -41,6 +46,9 @@ public data class SyncShadowRecord(
         }
         require(confirmedFields.keys.all { it.isNotBlank() }) {
             "confirmed field names must not be blank"
+        }
+        require(inFlightFields == null || inFlightFields.keys.all { it.isNotBlank() }) {
+            "in-flight field names must not be blank"
         }
     }
 }
@@ -59,7 +67,19 @@ public enum class DeadLetterKind {
     UNREADABLE_INBOUND,
 }
 
-/** A dead-lettered operation. */
+/**
+ * A dead-lettered operation.
+ *
+ * [operationId] is the patch id for outbound work or the event id for inbound
+ * work. [documentType] and [documentId] identify the affected document so the
+ * adapter can populate its existing scoped shelf columns without re-reading
+ * the outbox. [attempts] is the failed-delivery count that reached the shelf
+ * (the retry budget state for outbound work; the delivery count for an inbound
+ * event). [payload] preserves the unreadable inbound event value losslessly
+ * when known; outbound work is serialized by the adapter from its outbox row.
+ * [documentVersion] is the adapter-defined event version/log position for an
+ * inbound event and is null for outbound work.
+ */
 @Serializable
 public data class SyncDeadLetterRecord(
     val scope: SyncScope,
@@ -67,10 +87,21 @@ public data class SyncDeadLetterRecord(
     val kind: DeadLetterKind,
     val reasonCode: String,
     val createdAtEpochMillis: Long,
+    val documentType: String,
+    val documentId: String,
+    val attempts: Int,
+    val payload: SyncValue? = null,
+    val documentVersion: Long? = null,
 ) {
     init {
         require(operationId.isNotBlank()) { "operationId must not be blank" }
         require(reasonCode.isNotBlank()) { "reasonCode must not be blank" }
         require(createdAtEpochMillis >= 0) { "createdAtEpochMillis must not be negative" }
+        require(documentType.isNotBlank()) { "documentType must not be blank" }
+        require(documentId.isNotBlank()) { "documentId must not be blank" }
+        require(attempts >= 1) { "attempts must be positive: $attempts" }
+        require(documentVersion == null || documentVersion >= 0) {
+            "documentVersion must be null or non-negative"
+        }
     }
 }

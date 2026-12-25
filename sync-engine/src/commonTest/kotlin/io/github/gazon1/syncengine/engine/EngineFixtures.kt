@@ -8,6 +8,7 @@ import io.github.gazon1.syncengine.contract.SyncCursor
 import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncEvent
+import io.github.gazon1.syncengine.contract.SyncEventKind
 import io.github.gazon1.syncengine.contract.SyncIdentity
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncPatch
@@ -124,14 +125,21 @@ internal fun testEvent(
     documentType: String = "Task",
     documentId: String = "doc-1",
     version: Long = 2L,
+    kind: SyncEventKind = SyncEventKind.UPDATED,
+    payload: SyncValue? = SyncValue.ObjectValue(mapOf("title" to SyncValue.Text("remote"))),
+    protocolVersion: Int = 1,
+    profileId: String = "",
 ): SyncEvent =
     SyncEvent(
         eventId = eventId,
         documentType = documentType,
         documentId = documentId,
         version = version,
+        kind = kind,
         timestamp = testHlc,
-        operations = listOf(PatchOperation.Set("title", SyncValue.Text("remote"))),
+        payload = payload,
+        protocolVersion = protocolVersion,
+        profileId = profileId,
     )
 
 internal fun outboxRecord(
@@ -155,6 +163,7 @@ internal fun shadowRecord(
     confirmedVersion: Long? = 1L,
     inFlightPatchId: String? = null,
     confirmedFields: Map<String, SyncValue> = mapOf("title" to SyncValue.Text("confirmed")),
+    inFlightFields: Map<String, SyncValue>? = null,
 ): SyncShadowRecord =
     SyncShadowRecord(
         scope = scope,
@@ -163,6 +172,7 @@ internal fun shadowRecord(
         confirmedVersion = confirmedVersion,
         confirmedFields = confirmedFields,
         inFlightPatchId = inFlightPatchId,
+        inFlightFields = inFlightFields,
     )
 
 internal fun cursor(value: String): SyncCursor = SyncCursor(value)

@@ -4,7 +4,9 @@ import io.github.gazon1.syncengine.contract.ApplyOutcome
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
+import io.github.gazon1.syncengine.contract.SyncEventKind
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncValue
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,6 +59,40 @@ class PullPhaseTest {
         }
 
     @Test
+    fun eventKindProtocolProfileAndPayloadReachApplierUnchanged() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val event =
+                testEvent(
+                    eventId = "e1",
+                    kind = SyncEventKind.UNKNOWN,
+                    payload = SyncValue.Text("not a document"),
+                    protocolVersion = 2,
+                    profileId = "profile-1",
+                )
+            transport.pullPages.add(page(event, next = "c1", hasMore = false))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, result.status)
+            assertEquals(event, applier.calls.single().event)
+            assertEquals(
+                SyncEventKind.UNKNOWN,
+                applier.calls
+                    .single()
+                    .event.kind,
+            )
+            assertEquals(
+                SyncValue.Text("not a document"),
+                applier.calls
+                    .single()
+                    .event.payload,
+            )
+        }
+
+    @Test
     fun corruptEventHoldsCursorAndShelvesUnreadableInboundDeadLetter() =
         runTest {
             val transport = InMemoryTransport()
@@ -87,6 +123,11 @@ class PullPhaseTest {
             val dead = storage.deadLetters.single()
             assertEquals(DeadLetterKind.UNREADABLE_INBOUND, dead.kind)
             assertEquals("bad", dead.operationId)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-1", dead.documentId)
+            assertEquals(1, dead.attempts)
+            assertEquals(testEvent("bad").payload, dead.payload)
+            assertEquals(2L, dead.documentVersion)
         }
 
     @Test

@@ -122,6 +122,9 @@ public class PushPhase(
                                 kind = DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
                                 reasonCode = resolved.reasonCode,
                                 createdAtEpochMillis = timestamp,
+                                documentType = record.patch.documentType,
+                                documentId = record.patch.documentId,
+                                attempts = record.attempt + 1,
                             )
                     }
 
@@ -141,6 +144,9 @@ public class PushPhase(
                                     kind = DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
                                     reasonCode = reasonCode,
                                     createdAtEpochMillis = timestamp,
+                                    documentType = record.patch.documentType,
+                                    documentId = record.patch.documentId,
+                                    attempts = nextAttempt,
                                 )
                         } else {
                             retried++

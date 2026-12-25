@@ -20,14 +20,22 @@ internal fun testPatch(patchId: String = "patch-1"): SyncPatch =
 internal fun testEvent(
     eventId: String = "event-1",
     version: Long = 2L,
+    kind: SyncEventKind = SyncEventKind.UPDATED,
+    timestamp: HlcTimestamp? = testHlc,
+    payload: SyncValue? = SyncValue.ObjectValue(mapOf("title" to SyncValue.Text("hello"))),
+    protocolVersion: Int = 1,
+    profileId: String = "",
 ): SyncEvent =
     SyncEvent(
         eventId = eventId,
         documentType = "Task",
         documentId = "task-1",
         version = version,
-        timestamp = testHlc,
-        operations = testOperations,
+        kind = kind,
+        timestamp = timestamp,
+        payload = payload,
+        protocolVersion = protocolVersion,
+        profileId = profileId,
     )
 
 internal fun testOutbox(

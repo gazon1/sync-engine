@@ -157,11 +157,18 @@ class SyncValueTest {
             SyncPatch("p", "Task", "d", -1L, testOperations, testHlc)
         }
         assertFailsWith<IllegalArgumentException> {
-            SyncEvent(" ", "Task", "d", 1L, testHlc, testOperations)
+            SyncEvent(" ", "Task", "d", 1L, SyncEventKind.UPDATED)
         }
         assertFailsWith<IllegalArgumentException> {
-            SyncEvent("e", "Task", "d", -1L, testHlc, testOperations)
+            SyncEvent("e", "Task", "d", -1L, SyncEventKind.UPDATED)
         }
+        assertFailsWith<IllegalArgumentException> {
+            SyncEvent("e", "Task", "d", 1L, SyncEventKind.UPDATED, protocolVersion = 0)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncEvent("e", "Task", "d", 1L, SyncEventKind.UPDATED, profileId = "  ")
+        }
+        SyncEvent("e", "Task", "d", 1L, SyncEventKind.UPDATED, profileId = "")
         assertFailsWith<IllegalArgumentException> { SyncCursor(" ") }
         assertFailsWith<IllegalArgumentException> {
             SyncOutboxRecord(testScope, testPatch(), -1L, 0)
@@ -170,10 +177,80 @@ class SyncValueTest {
             SyncOutboxRecord(testScope, testPatch(), 1L, -1)
         }
         assertFailsWith<IllegalArgumentException> {
-            SyncDeadLetterRecord(testScope, " ", DeadLetterKind.UNREADABLE_INBOUND, "r", 1L)
+            testShadow().copy(inFlightFields = mapOf(" " to SyncValue.Null))
         }
         assertFailsWith<IllegalArgumentException> {
-            SyncDeadLetterRecord(testScope, "op", DeadLetterKind.UNREADABLE_INBOUND, " ", 1L)
+            SyncDeadLetterRecord(
+                testScope,
+                " ",
+                DeadLetterKind.UNREADABLE_INBOUND,
+                "r",
+                1L,
+                "Task",
+                "d",
+                1,
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDeadLetterRecord(
+                testScope,
+                "op",
+                DeadLetterKind.UNREADABLE_INBOUND,
+                " ",
+                1L,
+                "Task",
+                "d",
+                1,
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDeadLetterRecord(
+                testScope,
+                "op",
+                DeadLetterKind.UNREADABLE_INBOUND,
+                "r",
+                1L,
+                " ",
+                "d",
+                1,
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDeadLetterRecord(
+                testScope,
+                "op",
+                DeadLetterKind.UNREADABLE_INBOUND,
+                "r",
+                1L,
+                "Task",
+                " ",
+                1,
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDeadLetterRecord(
+                testScope,
+                "op",
+                DeadLetterKind.UNREADABLE_INBOUND,
+                "r",
+                1L,
+                "Task",
+                "d",
+                0,
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDeadLetterRecord(
+                testScope,
+                "op",
+                DeadLetterKind.UNREADABLE_INBOUND,
+                "r",
+                1L,
+                "Task",
+                "d",
+                1,
+                documentVersion = -1L,
+            )
         }
     }
 

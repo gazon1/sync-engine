@@ -75,7 +75,7 @@ public sealed interface SyncValue {
 }
 \`\`\`
 
-Absent map key means missing field; SyncValue.Null means explicit null. Number.raw is validated canonical decimal text and must preserve precision (never round-trip through Double). Arrays/objects are recursive. Object key order is not semantically significant. JSON and Protobuf codecs map to this algebra; JsonElement is not public API.
+Absent map key means missing field; SyncValue.Null means explicit null. Number.raw is validated canonical decimal text and must preserve precision (never round-trip through Double). Arrays/objects are recursive. Object key order is not semantically significant. JSON and Protobuf codecs map to this algebra; JsonElement is not public API. The same algebra carries an event `payload`, including a non-object value that an adapter needs to preserve for corrupt-payload classification.
 
 Preserve protocol operations as distinct types:
 
@@ -128,9 +128,14 @@ public data class SyncPatch(
 )
 
 @Serializable
+public enum class SyncEventKind { CREATED, UPDATED, DELETED, RESTORED, UNKNOWN }
+
+@Serializable
 public data class SyncEvent(
     val eventId: String, val documentType: String, val documentId: String,
-    val version: Long, val timestamp: HlcTimestamp, val operations: List<PatchOperation>,
+    val version: Long, val kind: SyncEventKind,
+    val timestamp: HlcTimestamp? = null, val payload: SyncValue? = null,
+    val protocolVersion: Int = 1, val profileId: String = "",
 )
 
 @Serializable
@@ -151,7 +156,7 @@ public data class SyncOutboxRecord(
 public data class SyncShadowRecord(
     val scope: SyncScope, val documentType: String, val documentId: String,
     val confirmedVersion: Long?, val confirmedFields: Map<String, SyncValue>,
-    val inFlightPatchId: String?,
+    val inFlightPatchId: String?, val inFlightFields: Map<String, SyncValue>? = null,
 )
 
 @Serializable
@@ -163,6 +168,8 @@ public enum class DeadLetterKind {
 public data class SyncDeadLetterRecord(
     val scope: SyncScope, val operationId: String, val kind: DeadLetterKind,
     val reasonCode: String, val createdAtEpochMillis: Long,
+    val documentType: String, val documentId: String, val attempts: Int,
+    val payload: SyncValue? = null, val documentVersion: Long? = null,
 )
 
 @Serializable
@@ -180,6 +187,12 @@ public data class PushBatchResult(val outcomes: List<PushOutcome>)
 \`\`\`
 
 Push results are per patch. Conflict includes optimistic-concurrency/lost-race outcome and is not terminal rejection. DeliveryUnknown means request may have reached server; retry must preserve patchId. Missing, duplicate or unknown patch IDs in a response are protocol failures, never success. Dead-letter kinds remain distinct: retry-budget exhausted outbound is returnable under existing manual flow; terminal outbound rejection and unreadable inbound are not. Conflict must retain version/shadow information needed for reconciliation.
+
+Pull events in Sing carry the post-merge document, not patch operations. `SyncEvent.payload` is that value: an object represents the document, while a non-object value (including an explicit null) is preserved so the consumer adapter can classify `Corrupt` without losing the payload for dead-letter storage. `kind` distinguishes lifecycle operations and pass-through unknown kinds; `UNKNOWN` lets an adapter hold the cursor with `Unsupported` rather than drop an event it cannot interpret. `timestamp` is the producer HLC and is nullable for legacy events; `protocolVersion` and `profileId` are wire metadata the engine never interprets. An empty `profileId` on an event has adapter-defined legacy semantics and is not the account scope of `SyncScope`. `eventId` is the stable server event identity and `version` is a consumer-defined sequence/version the adapter may use for snapshot-boundary or dead-letter keys.
+
+`SyncShadowRecord.inFlightFields` is the pending document produced by the queued patch. Persistence adapters store it (Sing's `in_flight_json`) so an Accepted response promotes the exact pending state into confirmed state; `inFlightPatchId` remains the stale-response guard, and `Conflict` clears the marker without promoting the pending fields.
+
+`SyncDeadLetterRecord` carries the document identity and `attempts` so dead-letter categories and retry-budget state round-trip without loss. For `UNREADABLE_INBOUND` the engine also supplies the event `payload` and `documentVersion`; outbound records leave `payload` null because the adapter reads the saved patch from its outbox row before shelving it. `attempts` is positive (the failed-delivery count that reached the shelf; one for the first inbound sighting).
 
 ## 7. Pull apply and cursor checkpoint
 
@@ -272,7 +285,7 @@ Port ownership:
 - Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; per-patch outcomes and opaque cursor.
 - Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving; a stale claim returns an empty list and claims nothing, stale settlement/release are no-ops, and stale shelving returns false without mutating the recreated scope.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
-- EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. There is no page-wide transaction.
+- EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. It owns interpretation of event `kind`, `protocolVersion`, `profileId` and `payload`, returning `Unsupported` for newer protocol/unknown kinds, `Skipped` for an event outside the pulling profile's legacy rule, and `Corrupt` for an unreadable payload. There is no page-wide transaction.
 - HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
 - WallClock/MonotonicClock: consumer/platform provides distinct time sources.
 - Diagnostics: app receives typed non-sensitive stage/outcome events.
@@ -281,7 +294,7 @@ Port ownership:
 
 - enqueueWithShadow is ONE atomic storage operation and joins the consumer's existing UnitOfWork. Local entity mutation + outbox row + shadow marker commit or roll back together.
 - Sing core-database remains owner of same Room database/schema. No second DB or migration merely for extraction.
-- Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch.
+- Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch; an Accepted outcome promotes the record's in-flight fields (when supplied) into confirmed fields, while Conflict clears the marker without promoting them.
 - Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
 - Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope; genuine storage failures still propagate.
 - Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
@@ -317,10 +330,14 @@ Contract commonTest:
 - recursive values round-trip; explicit null differs from absent;
 - decimal precision preserved;
 - SET/UNSET/APPEND/REMOVE remain distinct;
-- invalid identifiers and duplicate IDs rejected.
+- invalid identifiers and duplicate IDs rejected;
+- event kind names are stable and event metadata plus non-object payloads round-trip;
+- shadow in-flight fields and enriched dead-letter records round-trip.
 
 Engine commonTest, deterministic fakes/clocks and no sleeps:
-- stale in-flight response cannot confirm newer shadow;
+- stale in-flight response cannot confirm newer shadow, while an Accepted response promotes the pending fields;
+- event kind/protocol/profile/payload reach the applier unchanged;
+- unreadable inbound dead-letter carries document identity, attempt count, payload and version;
 - same document ID in different scopes remains isolated;
 - partial push results settle independently;
 - DeliveryUnknown/retry preserve patch ID and retry budget;

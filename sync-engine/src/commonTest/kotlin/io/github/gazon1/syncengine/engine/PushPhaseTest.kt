@@ -6,6 +6,7 @@ import io.github.gazon1.syncengine.contract.PushOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -149,6 +150,9 @@ class PushPhaseTest {
             val dead = storage.deadLetters.single()
             assertEquals("P4", dead.operationId)
             assertEquals(DeadLetterKind.RETRY_BUDGET_EXHAUSTED, dead.kind)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-1", dead.documentId)
+            assertEquals(3, dead.attempts)
             assertTrue("P4" !in storage.outbox)
         }
 
@@ -171,7 +175,45 @@ class PushPhaseTest {
             assertEquals("P5", dead.operationId)
             assertEquals(DeadLetterKind.TERMINAL_OUTBOUND_REJECTION, dead.kind)
             assertEquals("too_old", dead.reasonCode)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-1", dead.documentId)
+            assertEquals(1, dead.attempts)
             assertTrue("P5" !in storage.outbox)
+        }
+
+    @Test
+    fun acceptedOutcomePromotesInFlightFieldsToConfirmedShadow() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            storage.seedOutbox(outboxRecord("P1", documentId = "doc-1"))
+            storage.seedShadow(
+                shadowRecord(
+                    documentId = "doc-1",
+                    inFlightPatchId = "P1",
+                    confirmedFields = mapOf("title" to SyncValue.Text("confirmed")),
+                    inFlightFields =
+                        mapOf(
+                            "title" to SyncValue.Text("pending"),
+                            "done" to SyncValue.BooleanValue(true),
+                        ),
+                ),
+            )
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 7L)))
+
+            phase(storage, transport).run(testScope)
+
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(
+                mapOf(
+                    "title" to SyncValue.Text("pending"),
+                    "done" to SyncValue.BooleanValue(true),
+                ),
+                shadow.confirmedFields,
+            )
+            assertEquals(7L, shadow.confirmedVersion)
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(null, shadow.inFlightFields)
         }
 
     @Test
@@ -179,13 +221,25 @@ class PushPhaseTest {
         runTest {
             val storage = InMemoryStorage()
             val transport = InMemoryTransport()
-            seedPending(storage, "P1", docId = "doc-1")
+            storage.seedOutbox(outboxRecord("P1", documentId = "doc-1"))
+            storage.seedShadow(
+                shadowRecord(
+                    documentId = "doc-1",
+                    inFlightPatchId = "P1",
+                    confirmedFields = mapOf("title" to SyncValue.Text("confirmed")),
+                    inFlightFields = mapOf("title" to SyncValue.Text("old-pending")),
+                ),
+            )
 
             transport.pushHandler = {
                 // A newer local mutation P2 supersedes P1 while the request is in flight.
                 val key = storage.shadowKey(testScope, "Task", "doc-1")
                 val current = storage.shadows[key]!!
-                storage.shadows[key] = current.copy(inFlightPatchId = "P2")
+                storage.shadows[key] =
+                    current.copy(
+                        inFlightPatchId = "P2",
+                        inFlightFields = mapOf("title" to SyncValue.Text("new-pending")),
+                    )
                 PushBatchResult(listOf(PushOutcome.Accepted("P1", 99L)))
             }
 
@@ -195,6 +249,8 @@ class PushPhaseTest {
             assertTrue("P1" in storage.guardedSkips)
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
             assertEquals("P2", shadow.inFlightPatchId)
+            assertEquals(mapOf("title" to SyncValue.Text("new-pending")), shadow.inFlightFields)
+            assertEquals(mapOf("title" to SyncValue.Text("confirmed")), shadow.confirmedFields)
             assertEquals(1L, shadow.confirmedVersion)
         }
 
