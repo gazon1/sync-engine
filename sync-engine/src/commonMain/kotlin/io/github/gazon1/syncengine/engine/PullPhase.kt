@@ -4,7 +4,6 @@ import io.github.gazon1.syncengine.contract.ApplyOutcome
 import io.github.gazon1.syncengine.contract.CursorCheckpoint
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.MonotonicClock
-import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
 import io.github.gazon1.syncengine.contract.SyncCursorStore
 import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
@@ -13,10 +12,14 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
+import io.github.gazon1.syncengine.contract.SyncEventKind
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncShadowConfirmation
+import io.github.gazon1.syncengine.contract.SyncShadowConfirmationOutcome
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
+import io.github.gazon1.syncengine.contract.SyncValue
 import io.github.gazon1.syncengine.contract.WallClock
 import kotlinx.coroutines.CancellationException
 
@@ -54,9 +57,18 @@ public data class PullResult(
     /** The number of events the server delivered. */
     val received: Int,
     /**
-     * The number of events that were applied. It never exceeds [received].
+     * The number of events whose change is in the local state: the events that
+     * were applied and the events that were superseded by a newer local
+     * version. It never exceeds [received].
      */
     val applied: Int,
+    /**
+     * The number of events that were not applied: the events that were
+     * deliberately skipped and the events that failed transiently. The feed
+     * does not stop for a skipped event, and a transient failure holds the
+     * cursor.
+     */
+    val dropped: Int,
     /** The number of pages the phase fetched. */
     val pages: Int,
     /**
@@ -71,11 +83,31 @@ public data class PullResult(
  * server order through [SyncEventApplier], and commit the cursor only after every event
  * covered by the proposed cursor has a safe outcome.
  *
+ * The cycle is a pipeline of small stages, each of them separately testable:
+ * the fetch ([PullPageFetcher]), the validation of the page
+ * ([PullPageValidator]), the pagination arithmetic ([PullPagination]) and the
+ * apply of the events. What the cursor does with the outcome of an event is
+ * not decided by the loop but by the cursor-policy table
+ * ([PullCursorPolicyTable]): the loop classifies an event, asks the table what
+ * to do and does what the table says. A classification without a policy does
+ * not compile.
+ *
  * Apply and commit are separate; there is no page-wide transaction over arbitrary
  * handlers. A crash after apply but before commit replays the same events, so the
  * applier must be idempotent. [SyncEventApplier] applies each event while atomically
  * validating the captured scope incarnation lease in its own transaction; commit
  * validates the same captured lease.
+ *
+ * The confirmed shadow state follows the server: after an event was applied
+ * or superseded, the phase asks the storage to confirm the state the server
+ * holds for that document, so that the next outbound diff is taken against the
+ * server's state and not against a stale one. The confirmation is a separate
+ * durable operation: a crash between the apply and the confirmation replays
+ * the event and confirms it again, and the confirmation is idempotent. A
+ * superseded event confirms as well, because the redelivery of an event that
+ * was already applied is exactly the case in which the confirmation was lost.
+ * A deleted event and an event without a document confirm nothing, and so does
+ * a deliberately skipped event.
  *
  * Cursor handling: the request cursor is null only when the adapter has no stored
  * cursor (the adapter's authoritative initial position, never an error). A page's
@@ -103,6 +135,12 @@ public class PullPhase(
     private val pageLimit: Int = DEFAULT_PULL_PAGE_LIMIT,
     private val maxPages: Int = 100,
 ) {
+    /**
+     * The fetch stage. It reads the same page limit as the phase, so the page
+     * the pull applies is the page the pagination policy was asked about.
+     */
+    private val pageFetcher = PullPageFetcher(transport, pageLimit)
+
     init {
         require(pageLimit > 0) { "pageLimit must be positive: $pageLimit" }
         require(maxPages > 0) { "maxPages must be positive: $maxPages" }
@@ -122,7 +160,7 @@ public class PullPhase(
     ): PullResult {
         val checkpoint =
             captureCheckpoint(scope)
-                ?: return PullResult(PullStatus.SCOPE_GONE, 0, 0, 0, "no-live-lease")
+                ?: return PullResult(PullStatus.SCOPE_GONE, 0, 0, 0, 0, "no-live-lease")
         return run(scope, checkpoint, cycleId)
     }
 
@@ -139,6 +177,7 @@ public class PullPhase(
         var cursor: SyncCursor? = checkpoint.cursor
         var received = 0
         var applied = 0
+        var dropped = 0
         var pages = 0
         var hasCommittedPage = false
         val cycleStart = monotonicClock?.nowNanos()
@@ -147,71 +186,78 @@ public class PullPhase(
         try {
             while (pages < maxPages) {
                 if (!cursorStore.isLeaseCurrent(scope, lease)) {
-                    return scopeGone(reporter, received, applied, pages)
+                    return scopeGone(reporter, received, applied, dropped, pages)
                 }
                 pages++
 
-                val fetched = fetchPage(scope, lease, cursor, reporter)
-                when (fetched) {
-                    is FetchOutcome.LeaseGone -> {
-                        return scopeGone(reporter, received, applied, pages)
-                    }
-
-                    is FetchOutcome.Failed -> {
+                when (val fetched = pageFetcher.fetch(cursor, lease)) {
+                    is PullFetchResult.Failed -> {
+                        // Only the captured lease decides whether the scope is
+                        // gone: the exception text of the transport says
+                        // nothing about the life of the scope.
+                        if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                            return scopeGone(reporter, received, applied, dropped, pages)
+                        }
                         return PullResult(
                             if (hasCommittedPage) PullStatus.HELD else PullStatus.FAILED,
                             received,
                             applied,
+                            dropped,
                             pages,
                             SyncDiagnosticReasons.PULL_FAILURE,
                         )
                     }
 
-                    is FetchOutcome.Page -> {
+                    is PullFetchResult.Page -> {
                         val page = fetched.page
                         if (!cursorStore.isLeaseCurrent(scope, lease)) {
-                            return scopeGone(reporter, received, applied, pages)
+                            return scopeGone(reporter, received, applied, dropped, pages)
                         }
                         received += page.events.size
 
-                        val invalidReason = invalidPageReason(page, cursor)
-                        if (invalidReason != null) {
+                        val validation = PullPageValidator.validate(page, cursor)
+                        if (validation.violation != null) {
                             reporter.record(
                                 SyncDiagnosticStage.COMMIT,
                                 SyncDiagnosticOutcome.HELD,
-                                reasonCode = invalidReason,
+                                reasonCode = validation.violation,
                             )
                             return PullResult(
                                 PullStatus.HELD,
                                 received,
                                 applied,
+                                dropped,
                                 pages,
-                                invalidReason,
+                                validation.violation,
                             )
                         }
 
-                        val stop = applyPage(scope, lease, page.events, reporter) { applied++ }
-                        if (stop != null) {
+                        val outcome = applyPage(scope, lease, validation.readable, reporter)
+                        applied += outcome.applied
+                        dropped += outcome.dropped
+                        if (outcome.stop != null) {
                             return unsafeOutcome(
                                 scope,
                                 lease,
-                                stop,
+                                outcome.stop,
                                 reporter,
                                 received,
                                 applied,
+                                dropped,
                                 pages,
                             )
                         }
 
                         val nextCursor = page.nextCursor
-                        if (nextCursor != null && nextCursor != cursor) {
-                            val committed = commitCursor(checkpoint, nextCursor, reporter)
+                        if (PullPagination.hasProgress(nextCursor, cursor)) {
+                            val committed = commitCursor(checkpoint, nextCursor!!, reporter)
                             if (!committed) {
                                 val stale = !cursorStore.isLeaseCurrent(scope, lease)
                                 return PullResult(
                                     if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                                     received,
                                     applied,
+                                    dropped,
                                     pages,
                                     SyncDiagnosticReasons.COMMIT_FAILURE,
                                 )
@@ -231,6 +277,7 @@ public class PullPhase(
                                 PullStatus.HELD,
                                 received,
                                 applied,
+                                dropped,
                                 pages,
                                 SyncDiagnosticReasons.PAGE_LIMIT_REACHED,
                             )
@@ -252,13 +299,14 @@ public class PullPhase(
             SyncDiagnosticOutcome.SUCCEEDED,
             durationNanos = reporter.elapsedSince(cycleStart),
         )
-        return PullResult(PullStatus.COMMITTED, received, applied, pages)
+        return PullResult(PullStatus.COMMITTED, received, applied, dropped, pages)
     }
 
     private suspend fun scopeGone(
         reporter: SyncDiagnosticsReporter,
         received: Int,
         applied: Int,
+        dropped: Int,
         pages: Int,
     ): PullResult {
         reporter.record(
@@ -270,114 +318,134 @@ public class PullPhase(
             PullStatus.SCOPE_GONE,
             received,
             applied,
+            dropped,
             pages,
             SyncDiagnosticReasons.SCOPE_GONE,
         )
     }
 
-    /** The outcome of one page fetch. */
-    private sealed interface FetchOutcome {
-        data class Page(
-            val page: PullPage,
-        ) : FetchOutcome
-
-        data object LeaseGone : FetchOutcome
-
-        data object Failed : FetchOutcome
-    }
-
-    private suspend fun fetchPage(
-        scope: SyncScope,
-        lease: SyncScopeLease,
-        cursor: SyncCursor?,
-        reporter: SyncDiagnosticsReporter,
-    ): FetchOutcome {
-        val start = monotonicClock?.nowNanos()
-        val page: PullPage =
-            try {
-                transport.pull(cursor, pageLimit, lease)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                if (!cursorStore.isLeaseCurrent(scope, lease)) {
-                    return FetchOutcome.LeaseGone
-                }
-                reporter.record(
-                    SyncDiagnosticStage.PULL,
-                    SyncDiagnosticOutcome.FAILED,
-                    reasonCode = SyncDiagnosticReasons.PULL_FAILURE,
-                    durationNanos = reporter.elapsedSince(start),
-                )
-                return FetchOutcome.Failed
-            }
-        reporter.record(
-            SyncDiagnosticStage.PULL,
-            SyncDiagnosticOutcome.SUCCEEDED,
-            durationNanos = reporter.elapsedSince(start),
-        )
-        return FetchOutcome.Page(page)
-    }
-
-    private fun invalidPageReason(
-        page: PullPage,
-        cursor: SyncCursor?,
-    ): String? {
-        if (page.hasMore) {
-            if (page.nextCursor == null) {
-                return SyncDiagnosticReasons.PAGE_INVALID_MORE_WITHOUT_CURSOR
-            }
-            if (page.nextCursor == cursor) return SyncDiagnosticReasons.PAGE_INVALID_NO_PROGRESS
-        }
-        if (page.events.isNotEmpty()) {
-            if (page.nextCursor ==
-                null
-            ) {
-                return SyncDiagnosticReasons.PAGE_INVALID_EVENTS_WITHOUT_CURSOR
-            }
-            if (page.nextCursor == cursor) return SyncDiagnosticReasons.PAGE_INVALID_NO_PROGRESS
-        }
-        return null
-    }
-
-    /** The first event that could not be safely applied, paired with its outcome. */
+    /** The first event that could not be safely applied, paired with its classification. */
     private data class UnsafeStop(
         val event: SyncEvent,
-        val outcome: ApplyOutcome,
+        val classification: PullClassification,
+    )
+
+    /** What one page of events cost, and where the page stopped. */
+    private data class PageOutcome(
+        val applied: Int,
+        val dropped: Int,
+        val stop: UnsafeStop?,
     )
 
     /**
-     * Applies [events] in order. Returns the first unsafe event/outcome, or null when
-     * every event is Applied/Skipped/Superseded. [onSafe] is invoked for each safe event.
+     * Applies [events] in order. Returns the counts of the page and the first
+     * unsafe event, or null when every event of the page was safe.
+     *
+     * The events behind an unsafe event are never applied: the page stops at
+     * the first event that could not be dealt with, so no event is applied
+     * behind a hole.
      */
     private suspend fun applyPage(
         scope: SyncScope,
         lease: SyncScopeLease,
         events: List<SyncEvent>,
         reporter: SyncDiagnosticsReporter,
-        onSafe: () -> Unit,
-    ): UnsafeStop? {
+    ): PageOutcome {
+        var applied = 0
+        var dropped = 0
         for (event in events) {
             val outcome = applier.apply(scope, lease, event)
+            val classification = classify(scope, lease, event, outcome)
+            val policy = PullCursorPolicyTable.forClassification(classification)
+            when (policy.tally) {
+                PullEventTally.Applied -> applied++
+                PullEventTally.Dropped -> dropped++
+                PullEventTally.NotCounted -> Unit
+            }
             reporter.record(
                 SyncDiagnosticStage.APPLY,
-                outcomeOf(outcome),
+                diagnosticOutcomeOf(classification),
                 operationId = event.eventId,
-                reasonCode = diagnosticReasonOf(outcome),
+                reasonCode = diagnosticReasonOf(classification),
             )
-            when (outcome) {
-                ApplyOutcome.Applied,
-                ApplyOutcome.Skipped,
-                ApplyOutcome.Superseded,
-                -> onSafe()
-
-                ApplyOutcome.ScopeGone,
-                is ApplyOutcome.RetryableFailure,
-                is ApplyOutcome.Corrupt,
-                is ApplyOutcome.Unsupported,
-                -> return UnsafeStop(event, outcome)
+            if (policy.cursor == PullCursorDecision.Hold) {
+                return PageOutcome(applied, dropped, UnsafeStop(event, classification))
             }
         }
-        return null
+        return PageOutcome(applied, dropped, null)
+    }
+
+    /**
+     * The classification of one applied event.
+     *
+     * An applied event also refreshes the confirmed shadow state, and so does
+     * a superseded one: the state of a superseded event is already in the
+     * local state, and the confirmed state of the server has to follow it. The
+     * refresh can fail in exactly one way that matters here: the scope is
+     * gone. A scope that is gone is a scope that cannot hold anything, so the
+     * event is classified as [PullClassification.ScopeGone] and the pull stops
+     * without committing.
+     */
+    private suspend fun classify(
+        scope: SyncScope,
+        lease: SyncScopeLease,
+        event: SyncEvent,
+        outcome: ApplyOutcome,
+    ): PullClassification {
+        val classification = outcome.classification()
+        if (classification !is PullClassification.Applied &&
+            classification !is PullClassification.Superseded
+        ) {
+            // A safe skip is not a confirmation: the consumer deliberately did
+            // not apply the event, so there is no local state to confirm.
+            return classification
+        }
+        return when (confirmShadow(scope, lease, event)) {
+            // The confirmed state follows the server, or the shadow already
+            // held a newer confirmed version and was left alone. Either way the
+            // event was applied and the cursor may pass it.
+            null,
+            SyncShadowConfirmationOutcome.Confirmed,
+            SyncShadowConfirmationOutcome.Superseded,
+            -> classification
+
+            SyncShadowConfirmationOutcome.ScopeGone -> PullClassification.ScopeGone
+        }
+    }
+
+    /**
+     * Confirms the state the server holds for the document of [event].
+     *
+     * A deleted event and an event without a document confirm nothing: a
+     * deletion must not create a confirmed document shadow.
+     */
+    private suspend fun confirmShadow(
+        scope: SyncScope,
+        lease: SyncScopeLease,
+        event: SyncEvent,
+    ): SyncShadowConfirmationOutcome? {
+        val fields = confirmedFieldsOf(event) ?: return null
+        return storage.confirmPulledDocument(
+            scope = scope,
+            confirmation =
+                SyncShadowConfirmation(
+                    documentType = event.documentType,
+                    documentId = event.documentId,
+                    confirmedVersion = event.version,
+                    confirmedFields = fields,
+                ),
+            lease = lease,
+        )
+    }
+
+    /**
+     * The confirmed field state of an event, or null when the event carries no
+     * document to confirm.
+     */
+    private fun confirmedFieldsOf(event: SyncEvent): Map<String, SyncValue>? {
+        if (event.kind == SyncEventKind.DELETED) return null
+        val document = event.payload as? SyncValue.ObjectValue ?: return null
+        return document.fields
     }
 
     private suspend fun unsafeOutcome(
@@ -387,13 +455,14 @@ public class PullPhase(
         reporter: SyncDiagnosticsReporter,
         received: Int,
         applied: Int,
+        dropped: Int,
         pages: Int,
     ): PullResult {
-        val unsafe = stop.outcome
-        // Unsafe event: cursor holds at the last committed checkpoint. The safe
-        // events earlier in this page were applied but not committed; they replay
-        // idempotently on the next pull.
-        if (unsafe is ApplyOutcome.Corrupt) {
+        val unsafe = stop.classification
+        // Unsafe event: the cursor holds at the last safe checkpoint. The safe
+        // events earlier in this page were applied but not committed; they
+        // replay idempotently on the next pull.
+        if (unsafe is PullClassification.Corrupt) {
             val shelved =
                 storage.shelve(
                     scope,
@@ -401,7 +470,7 @@ public class PullPhase(
                         scope = scope,
                         operationId = stop.event.eventId,
                         kind = DeadLetterKind.UNREADABLE_INBOUND,
-                        reasonCode = unsafe.reasonCode,
+                        reasonCode = unsafe.reason,
                         createdAtEpochMillis = wallClock.nowEpochMillis(),
                         documentType = stop.event.documentType,
                         documentId = stop.event.documentId,
@@ -418,11 +487,11 @@ public class PullPhase(
                 reasonCode = SyncDiagnosticReasons.DEAD_LETTER_UNREADABLE,
             )
             if (!shelved) {
-                return scopeGone(reporter, received, applied, pages)
+                return scopeGone(reporter, received, applied, dropped, pages)
             }
         }
         val status =
-            if (unsafe is ApplyOutcome.ScopeGone) {
+            if (unsafe is PullClassification.ScopeGone) {
                 reporter.record(
                     SyncDiagnosticStage.SCOPE,
                     SyncDiagnosticOutcome.FAILED,
@@ -437,7 +506,7 @@ public class PullPhase(
                 )
                 PullStatus.HELD
             }
-        return PullResult(status, received, applied, pages, reasonOf(unsafe))
+        return PullResult(status, received, applied, dropped, pages, reasonOf(unsafe))
     }
 
     private suspend fun commitCursor(
@@ -473,51 +542,62 @@ public class PullPhase(
         }
     }
 
-    private fun outcomeOf(outcome: ApplyOutcome): SyncDiagnosticOutcome =
-        when (outcome) {
-            ApplyOutcome.Applied -> SyncDiagnosticOutcome.SUCCEEDED
-            ApplyOutcome.Skipped -> SyncDiagnosticOutcome.SKIPPED
-            ApplyOutcome.Superseded -> SyncDiagnosticOutcome.SUPERSEDED
-            is ApplyOutcome.RetryableFailure -> SyncDiagnosticOutcome.RETRYING
-            is ApplyOutcome.Corrupt -> SyncDiagnosticOutcome.FAILED
-            is ApplyOutcome.Unsupported -> SyncDiagnosticOutcome.FAILED
-            ApplyOutcome.ScopeGone -> SyncDiagnosticOutcome.FAILED
+    /** The diagnostics outcome of a classification. */
+    private fun diagnosticOutcomeOf(classification: PullClassification): SyncDiagnosticOutcome =
+        when (classification) {
+            PullClassification.Applied -> SyncDiagnosticOutcome.SUCCEEDED
+            PullClassification.Superseded -> SyncDiagnosticOutcome.SUPERSEDED
+            is PullClassification.SafeSkip -> SyncDiagnosticOutcome.SKIPPED
+            is PullClassification.TransientFailure -> SyncDiagnosticOutcome.RETRYING
+            is PullClassification.Unsupported -> SyncDiagnosticOutcome.FAILED
+            is PullClassification.Corrupt -> SyncDiagnosticOutcome.FAILED
+            PullClassification.ScopeGone -> SyncDiagnosticOutcome.FAILED
         }
 
     /**
-     * The reason code of the pull result. The adapter's own reason code is kept
-     * for an unsafe event outcome, because it is the only place where the
+     * The reason code of the pull result. The consumer's own reason code is
+     * kept for an unsafe event, because it is the only place where the
      * consumer's classification of the event survives.
      */
-    private fun reasonOf(outcome: ApplyOutcome): String =
-        when (outcome) {
-            is ApplyOutcome.RetryableFailure -> outcome.reasonCode
+    private fun reasonOf(classification: PullClassification): String =
+        when (classification) {
+            is PullClassification.TransientFailure -> {
+                classification.reason ?: SyncDiagnosticReasons.RETRYABLE_FAILURE
+            }
 
-            is ApplyOutcome.Corrupt -> outcome.reasonCode
+            is PullClassification.Unsupported -> {
+                classification.reason
+            }
 
-            is ApplyOutcome.Unsupported -> outcome.reasonCode
+            is PullClassification.Corrupt -> {
+                classification.reason
+            }
 
-            ApplyOutcome.ScopeGone -> SyncDiagnosticReasons.SCOPE_GONE
+            PullClassification.ScopeGone -> {
+                SyncDiagnosticReasons.SCOPE_GONE
+            }
 
-            ApplyOutcome.Applied,
-            ApplyOutcome.Skipped,
-            ApplyOutcome.Superseded,
-            -> "safe"
+            PullClassification.Applied,
+            PullClassification.Superseded,
+            is PullClassification.SafeSkip,
+            -> {
+                "safe"
+            }
         }
 
     /**
-     * The stable engine reason code of an apply outcome. The adapter's own text
-     * is never part of a diagnostics event.
+     * The stable engine reason code of a classification. The consumer's own
+     * text is never part of a diagnostics event.
      */
-    private fun diagnosticReasonOf(outcome: ApplyOutcome): String =
-        when (outcome) {
-            is ApplyOutcome.RetryableFailure -> SyncDiagnosticReasons.RETRYABLE_FAILURE
-            is ApplyOutcome.Corrupt -> SyncDiagnosticReasons.CORRUPT
-            is ApplyOutcome.Unsupported -> SyncDiagnosticReasons.UNSUPPORTED
-            ApplyOutcome.ScopeGone -> SyncDiagnosticReasons.SCOPE_GONE
-            ApplyOutcome.Applied -> SyncDiagnosticReasons.APPLIED
-            ApplyOutcome.Skipped -> SyncDiagnosticReasons.SKIPPED
-            ApplyOutcome.Superseded -> SyncDiagnosticReasons.SUPERSEDED
+    private fun diagnosticReasonOf(classification: PullClassification): String =
+        when (classification) {
+            is PullClassification.TransientFailure -> SyncDiagnosticReasons.RETRYABLE_FAILURE
+            is PullClassification.Corrupt -> SyncDiagnosticReasons.CORRUPT
+            is PullClassification.Unsupported -> SyncDiagnosticReasons.UNSUPPORTED
+            PullClassification.ScopeGone -> SyncDiagnosticReasons.SCOPE_GONE
+            PullClassification.Applied -> SyncDiagnosticReasons.APPLIED
+            is PullClassification.SafeSkip -> SyncDiagnosticReasons.SKIPPED
+            PullClassification.Superseded -> SyncDiagnosticReasons.SUPERSEDED
         }
 }
 

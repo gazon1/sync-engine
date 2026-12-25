@@ -40,14 +40,14 @@ covered by a test here.
 | `PullPhaseTest` - *a fatal error escapes the failure conversion* | PORTED | `PushPhaseTest.diagnosticsAssertionErrorIsNotSuppressed`, `CoordinatorAndEngineTest.diagnosticsAssertionErrorIsNotSuppressedByEngine` |
 | `PullPhaseTest` - *API exception produces a failed result* | PORTED | `PullPhaseTest.fetchFailureBeforeFirstCommitReturnsFailedAndKeepsCursor` |
 | `PullPhaseTest` - *successful pull records the correct summary and advances cursor* | PORTED | `PullPhaseTest.safeEventsCommitCursorAndHasMoreFetchesFromNewCursor` |
-| `PullPhaseTest` - *a successful pull refreshes an existing shadow's confirmedJson* | RETAINED_IN_SING_INTEGRATION | The shadow write belongs to the consumer's applier and its Room transaction. The library requires the applier and the storage as constructor parameters (`PullPhaseShadowWiringTest` disposition below). |
-| `PullPhaseTest` - *a successful pull inserts a shadow when none exists* | RETAINED_IN_SING_INTEGRATION | The shadow write is the consumer's applier state (`SyncEngineProductionPullShadowTest`). |
-| `PullPhaseTest` - *pull cursor policy table* (`PullCursorPolicyTableTest`) | PORTED | `PullCursorPolicyTableTest.everyPageShapeFollowsTheCursorPolicy` covers the same seven page shapes in one table. |
-| `PullPaginationTest` (PR #3944) | PORTED | `PullPaginationTest.everyPageIsFetchedFromTheCursorThePreviousPageCommitted`, `PullPaginationTest.aCycleThatReachesThePageLimitIsNeverReportedAsCommitted`, `PullPaginationTest.thePageLimitIsPerCycleAndTheNextCycleResumesFromTheCommittedCursor`, `PullPaginationTest.aTerminalPageWithoutMoreEndsTheCycleEvenWhenTheCursorDoesNotAdvance`. The "readable prefix" and "highest position" rules of the source application describe its wire protocol (a position and a violation marker per page) and stay with the consumer's adapter. |
+| `PullPhaseTest` - *a successful pull refreshes an existing shadow's confirmedJson* | PORTED | The engine confirms the confirmed state of the applied document through the storage port: `PullShadowConfirmationTest.anAppliedInboundDocumentConfirmsTheConfirmedStateOfTheServer`, `PullShadowConfirmationTest.theInFlightMarkerAndTheInFlightFieldsSurviveTheConfirmation`. A redelivery of an event whose state is already local confirms as well, so a crash between the apply and the confirmation is recovered: `PullShadowConfirmationTest.aSupersededEventConfirmsTheConfirmedStateOfTheServer`, `PullShadowConfirmationTest.aCrashBetweenApplyAndConfirmationIsRecoveredByTheRedelivery`, `PullShadowConfirmationTest.aSupersededOldEventDoesNotOverwriteANewerConfirmedVersion`. The Room transaction that writes the row stays in SingularityApp (`SyncEngineProductionPullShadowTest`). |
+| `PullPhaseTest` - *a successful pull inserts a shadow when none exists* | PORTED | The engine asks the storage to confirm the document, and the storage inserts the missing shadow: `PullShadowConfirmationTest.aDocumentThisDeviceNeverPushedGetsItsShadowOnTheFirstPull`. The independent consumer proves the same behavior with its own storage: `LocalConsumerScenarioTest.localMutationIsPushedAndRemoteEventIsApplied`. |
+| `PullPhaseTest` - *pull cursor policy table* (`PullCursorPolicyTableTest`) | PORTED | `PullCursorPolicyTableTest.everyPageShapeFollowsTheCursorPolicy` covers the same seven page shapes in one table, and `PullClassificationPolicyTest.everyClassificationHasExactlyOnePolicy` covers the cursor decision and the summary tally of every classification of an event. |
+| `PullPaginationTest` (PR #3944) | PORTED | `PullPaginationTest.everyPageIsFetchedFromTheCursorThePreviousPageCommitted`, `PullPaginationTest.aCycleThatReachesThePageLimitIsNeverReportedAsCommitted`, `PullPaginationTest.thePageLimitIsPerCycleAndTheNextCycleResumesFromTheCommittedCursor`, `PullPaginationTest.aTerminalPageWithoutMoreEndsTheCycleEvenWhenTheCursorDoesNotAdvance`. The units of the source application are ported as well: `PullPaginationUnitsTest.everyProtocolViolationOfAPageIsBoundedByTheValidator`, `PullPaginationUnitsTest.thePaginationPolicyOnlyCountsADifferentCursorAsProgress`, `PullPaginationUnitsTest.theFetcherTurnsAFailedFetchIntoAFailedFetchAndNotIntoAProtocolViolation`. The "readable prefix" and "highest position" rules of the source application describe its wire protocol (a position and a violation marker per page) and stay with the consumer's adapter. |
 | `PullPhaseStagesTest` (PR #3944) | PORTED | `PullPhaseStagesTest.theStagesRunInTheOrderFetchValidateApplyCommit`, `PullPhaseStagesTest.anInvalidPageIsRejectedAfterTheFetchAndBeforeAnyApply`, `PullPhaseStagesTest.anUnsafeEventStopsThePageBeforeTheCursorCommit`, `PullPhaseStagesTest.aCommitFailureLeavesTheAppliedEventsUncommittedAndReplayable`, `PullPhaseStagesTest.aRestartAfterACommitFailureReplaysTheEventsAndThenCommits` |
 | `PullCursorHoldsAtUnreadableEventTest` (PR #3944) | PORTED | `PullCursorHoldsAtUnreadableEventTest.aCorruptEventHoldsTheCursorAndShelvesTheUnreadablePayload`, `anUnsupportedEventHoldsTheCursorWithoutADeadLetter`, `aRetryableEventHoldsTheCursorWithoutADeadLetter`, `aSkippedEventIsSafeAndLetsTheCursorAdvance`, `aSupersededEventIsSafeAndLetsTheCursorAdvance`, `theEventsBeforeAnUnreadableEventAreAppliedButNotCommitted`. The unreadable event is offered again: `PullPhaseTest.crashAfterApplyBeforeCommitReplaysIdempotentlyThenCommits`. The "window the server filtered for this client" case is a server-side filter and stays in SingularityApp. |
 | `PullPhaseProtocolViolationTest` (PR #3944) | PORTED | `PullPhaseProtocolViolationTest.everyProtocolViolationHoldsTheCursorWithoutApplyingOrCommitting` (a table of the same violations), `PullPhaseProtocolViolationTest.aProtocolViolationIsNotRefetched` |
-| `PullPhaseShadowWiringTest` (PR #3944) | COVERED_BY_EXISTING_TEST | The extracted `PullPhase` takes the applier and the storage as required constructor parameters; the machine-checked evidence is the binary API baseline `sync-engine/api/jvm/sync-engine.api`. The registry itself stays in SingularityApp (see `HandlerRegistry` below). |
+| `PullPhaseShadowWiringTest` (PR #3944) | COVERED_BY_EXISTING_TEST | The extracted `PullPhase` takes the applier and the storage as required constructor parameters, and the storage port carries the confirmation of a pulled document as a required operation; the machine-checked evidence is the binary API baseline `sync-engine/api/jvm/sync-engine.api`. The runtime evidence is `PullShadowConfirmationTest.theProductionCompositionCannotOmitTheConfirmation`. The registry itself stays in SingularityApp (see `HandlerRegistry` below). |
 | `SyncEngineProductionPullShadowTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The production Room and Koin wiring evidence. |
 | `ProfileRecoveryAfterLegacyUpgradeTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The profile snapshot and the migration of a legacy client are consumer behavior. |
 | `ProfileSnapshotBoundaryTest` (PR #3944) | RETAINED_IN_SING_INTEGRATION | The profile snapshot boundary is consumer behavior. The library's counterpart is the safe supersede: `PullCursorHoldsAtUnreadableEventTest.aSupersededEventIsSafeAndLetsTheCursorAdvance`. |
@@ -201,15 +201,37 @@ diagnostics and reuses this vocabulary instead of creating a second one:
 | [SingularityApp #3942](https://github.com/gazon1/sing/issues/3942) - *expose a redacted read-only sync diagnostic report* | RETAINED_IN_SING_INTEGRATION | The user-facing report of the application. The library guarantees that its events carry no credential, no owner or profile id and no payload: `DiagnosticsAndTimeTest.noEventCarriesCredentialsOwnerIdentifiersOrPayloads`. The issue is open, so no application pull request links to this repository yet. |
 | [SingularityApp #3968](https://github.com/gazon1/sing/issues/3968) - *make sync engine time deterministic and injectable* | INTENTIONALLY_NOT_APPLICABLE | This issue was closed as a duplicate of the reusable clock ownership of this repository. The clock ports live in `sync-contract`: `WallClock`, `MonotonicClock`. No application-side engine clock was created. |
 
+## The reason of an invalid page
+
+The normative page/cursor matrix of rule 8 of the specification gives one reason per
+combination of events, `hasMore` and `nextCursor`. A page that carries events, claims more
+pages and answers with no cursor is invalid in two ways at once, and the matrix assigns it
+to the row of the events: `invalid-page:events-without-next-cursor`. The row of the events
+covers both values of `hasMore`, and the reason of the events is the reason of the page.
+
+The extracted implementation answered the flag of the page first, so such a page reported
+`invalid-page:has-more-without-next-cursor` and the implementation and the matrix of the
+specification disagreed. The validate stage of the pull now answers the events of the page
+first, and the matrix is the executable form of the rule:
+`PullCursorPolicyTableTest.everyPageShapeFollowsTheCursorPolicy`,
+`PullPhaseProtocolViolationTest.everyProtocolViolationHoldsTheCursorWithoutApplyingOrCommitting`,
+`PullPaginationUnitsTest.everyProtocolViolationOfAPageIsBoundedByTheValidator`.
+
+The safety is the same in both readings: an invalid page applies no event, commits no cursor,
+is not fetched again and never reports `COMMITTED`. Only the stable reason code of the
+violation changed, and it changed to the reason the specification names.
+
 ## The cursor commit timing of the pull phase
 
 The extracted `PullPhase` commits the cursor **per page**: after the events of a page have
 safe outcomes, the next cursor of that page is committed under the captured lease, and the
 cycle continues with the next page. Sing's pull request #3944 carries one position per
-response and commits it at the end of the cycle.
+response and commits it once at the end of the cycle, at the position of the last event it
+applied.
 
-This is a behavior question and not a mechanical refactor, so the decision is recorded here
-together with its consequences:
+This was a behavior question and not a mechanical refactor, so the decision is recorded here
+together with its consequences. The decision is the one of rule 14 of the specification, and
+it keeps the per-page commit:
 
 - The library commits per page because the page is the unit of the fetch contract: the
   transport returns one page with its own next cursor, and the engine can only know that the
@@ -219,14 +241,25 @@ together with its consequences:
   separate operations, the applier is idempotent, and a crash between them replays the
   events of the last page. The per-page commit only shortens the replay window; it never
   commits an event that has no safe outcome.
+- The difference to the source application is a difference of the replay cost and not of the
+  safety. A crash between the apply and the commit keeps the pages that were already
+  committed, while the source application replays the whole cycle; and an unsafe event in
+  the middle of a page holds the cursor at the boundary of the page, while the source
+  application holds it immediately before the unsafe event. Both hold the cursor before the
+  unsafe event.
+- The library cannot hold the cursor immediately before the unsafe event without a position
+  per event, and the contract forbids that: the cursor is opaque, the engine never derives a
+  cursor from the content of an event, and the position of an event belongs to the wire
+  protocol of the consumer. The position protocol of #3944 (one position per response, a
+  readable prefix, a violation marker) therefore stays with the consumer's adapter.
 - The library asserts the granularity: `PullPhaseStagesTest.theStagesRunInTheOrderFetchValidateApplyCommit`,
   `PullPhaseTest.safeEventsCommitCursorAndHasMoreFetchesFromNewCursor`,
   `PullPaginationTest.thePageLimitIsPerCycleAndTheNextCycleResumesFromTheCommittedCursor` and
   `PullPhaseStagesTest.aRestartAfterACommitFailureReplaysTheEventsAndThenCommits`.
-- The parity with the source application is **not** marked as complete. The position
-  protocol of #3944 (one position per response, a readable prefix, a violation marker) is a
-  wire-level difference of the consumer's adapter, and it is decided with #15, #24 and #25
-  before the parity can be claimed.
+- The parity with the source application is complete for the behavior of the library: the
+  cursor of the library never advances beyond an event that was not safely applied or
+  deliberately safe-skipped, and the replay of the events behind a hole is idempotent. The
+  wire-level difference of the position protocol stays with the consumer's adapter.
 
 ## The evidence of this repository
 

@@ -20,9 +20,12 @@ internal class RecordingStorage : SyncStorage {
     val releaseCalls: MutableList<Pair<SyncScope, Set<String>>> = mutableListOf()
     val releaseRecordScopes: MutableList<Map<String, SyncScope>> = mutableListOf()
     val shelveCalls: MutableList<Pair<SyncScope, SyncDeadLetterRecord>> = mutableListOf()
+    val confirmCalls:
+        MutableList<Triple<SyncScope, SyncShadowConfirmation, SyncScopeLease>> = mutableListOf()
 
     var claimResult: List<SyncOutboxRecord> = emptyList()
     var loadShadowResult: SyncShadowRecord? = null
+    var confirmOutcome: SyncShadowConfirmationOutcome = SyncShadowConfirmationOutcome.Confirmed
 
     override suspend fun enqueueWithShadow(
         outbox: SyncOutboxRecord,
@@ -73,6 +76,15 @@ internal class RecordingStorage : SyncStorage {
     ): Boolean {
         shelveCalls += scope to record
         return true
+    }
+
+    override suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome {
+        confirmCalls += Triple(scope, confirmation, lease)
+        return confirmOutcome
     }
 }
 

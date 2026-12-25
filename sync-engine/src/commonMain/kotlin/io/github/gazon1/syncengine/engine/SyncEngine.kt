@@ -121,6 +121,7 @@ public class SyncEngine(
                                 0,
                                 0,
                                 0,
+                                0,
                                 SyncDiagnosticReasons.NO_LIVE_LEASE,
                             )
                         cycleOutcome = SyncDiagnosticOutcome.FAILED

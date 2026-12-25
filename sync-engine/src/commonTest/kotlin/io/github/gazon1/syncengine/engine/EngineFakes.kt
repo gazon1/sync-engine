@@ -16,6 +16,8 @@ import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncScopedPatch
+import io.github.gazon1.syncengine.contract.SyncShadowConfirmation
+import io.github.gazon1.syncengine.contract.SyncShadowConfirmationOutcome
 import io.github.gazon1.syncengine.contract.SyncShadowRecord
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
@@ -36,6 +38,12 @@ internal data class SettleCall(
     val lease: SyncScopeLease,
 )
 
+internal data class ConfirmCall(
+    val scope: SyncScope,
+    val confirmation: SyncShadowConfirmation,
+    val lease: SyncScopeLease,
+)
+
 internal class InMemoryStorage : SyncStorage {
     val outbox = LinkedHashMap<String, SyncOutboxRecord>()
     val shadows = LinkedHashMap<ShadowKey, SyncShadowRecord>()
@@ -49,6 +57,7 @@ internal class InMemoryStorage : SyncStorage {
     val shelveCalls = mutableListOf<SyncDeadLetterRecord>()
     val shelveScopes = mutableListOf<SyncScope>()
     val shelveLeases = mutableListOf<SyncScopeLease>()
+    val confirmCalls = mutableListOf<ConfirmCall>()
     val guardedSkips = mutableListOf<String>()
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
@@ -57,6 +66,7 @@ internal class InMemoryStorage : SyncStorage {
     var beforeSettle: (suspend () -> Unit)? = null
     var beforeRelease: (suspend () -> Unit)? = null
     var beforeShelve: (suspend () -> Unit)? = null
+    var beforeConfirm: (suspend () -> Unit)? = null
     var onClaim: (suspend () -> Unit)? = null
     var staleClaimRejections: Int = 0
         private set
@@ -65,6 +75,8 @@ internal class InMemoryStorage : SyncStorage {
     var staleReleaseRejections: Int = 0
         private set
     var staleShelveRejections: Int = 0
+        private set
+    var staleConfirmRejections: Int = 0
         private set
     private var claimsLease: SyncScopeLease? = null
     private val claimLeases = mutableMapOf<String, SyncScopeLease>()
@@ -313,6 +325,40 @@ internal class InMemoryStorage : SyncStorage {
         documentId: String,
     ): SyncShadowRecord? = shadows[shadowKey(scope, documentType, documentId)]
 
+    override suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome {
+        beforeConfirm?.invoke()
+        confirmCalls += ConfirmCall(scope, confirmation, lease)
+        if (isStaleLease(lease)) {
+            staleConfirmRejections++
+            return SyncShadowConfirmationOutcome.ScopeGone
+        }
+        val key = shadowKey(scope, confirmation.documentType, confirmation.documentId)
+        val existing = shadows[key]
+        val storedVersion = existing?.confirmedVersion
+        if (storedVersion != null && storedVersion > confirmation.confirmedVersion) {
+            // The shadow already holds a newer confirmed version: an old pull
+            // must not overwrite it.
+            return SyncShadowConfirmationOutcome.Superseded
+        }
+        // The confirmed state follows the server; the in-flight marker and the
+        // in-flight fields are left untouched.
+        shadows[key] =
+            SyncShadowRecord(
+                scope = scope,
+                documentType = confirmation.documentType,
+                documentId = confirmation.documentId,
+                confirmedVersion = confirmation.confirmedVersion,
+                confirmedFields = confirmation.confirmedFields,
+                inFlightPatchId = existing?.inFlightPatchId,
+                inFlightFields = existing?.inFlightFields,
+            )
+        return SyncShadowConfirmationOutcome.Confirmed
+    }
+
     override suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
@@ -509,8 +555,11 @@ internal class InMemoryApplier(
 
         if (idempotent && event.eventId in appliedEventIds) {
             // Duplicate delivery after a crash/replay: the applier already applied
-            // this event, so it is detected and skipped idempotently.
-            return ApplyOutcome.Skipped
+            // this event, so it is detected and reported as superseded: the state
+            // of the event is already in the local state. A superseded event is
+            // not a safe skip: it still confirms the confirmed shadow state of
+            // the server, because the confirmation may be what was lost.
+            return ApplyOutcome.Superseded
         }
 
         val result = outcome

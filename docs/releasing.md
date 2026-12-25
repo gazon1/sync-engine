@@ -258,6 +258,10 @@ no part in the release calculation either:
 * the placeholder messages (a single `.` or `,`) that the branch automation wrote for the
   commits of the working branches.
 
+The length of the header is not limited: the `header-max-length` rule of the Conventional
+Commits preset is the only rule that is switched off, and every other rule of the preset - the
+type, the subject and the format of the message - stays in force.
+
 ### The pre-1.0 policy
 
 The public API of Sync Engine is **pre-stable**. The artifacts are versioned and distributed,

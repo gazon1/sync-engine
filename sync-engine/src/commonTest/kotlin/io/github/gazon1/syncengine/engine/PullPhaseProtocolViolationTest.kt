@@ -49,7 +49,7 @@ class PullPhaseProtocolViolationTest {
             Violation(
                 name = "events, more to come and no next cursor",
                 page = PullPage(listOf(testEvent("e1")), null, true),
-                expectedReason = "invalid-page:has-more-without-next-cursor",
+                expectedReason = "invalid-page:events-without-next-cursor",
             ),
         )
 
