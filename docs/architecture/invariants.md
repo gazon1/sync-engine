@@ -27,7 +27,7 @@ These are design constraints, not optional preferences. Any change affecting one
 15. Enqueue plus shadow marker is one atomic storage operation.
 16. Ordered work stops at retry only when later work explicitly depends on it. No blanket stop-on-first-retry.
 17. Cancellation is not successful commit and must not lose claimed work.
-18. Old-incarnation work cannot mutate a recreated scope.
+18. Old-incarnation work cannot mutate a recreated scope; outbox claim/release, dead-letter shelving, push settlement, apply and cursor commit validate the captured lease atomically at their storage boundary.
 
 ## Recovery and observability
 

@@ -20,7 +20,7 @@ Behavioral decisions:
 - Push outcomes are per patch: accepted, conflict, terminal rejection, retryable failure, ambiguous delivery.
 - Enqueue + shadow marker is one atomic operation joining consumer UnitOfWork.
 - Pull is Fetch -> Validate -> Apply -> Commit. Apply and cursor commit are separate; replay after crash is idempotent and both validate same scope incarnation lease.
-- Push and pull transport requests, push settlement and cursor commit carry the captured scope incarnation lease; transport binds it to the authenticated session and settlement rejects stale incarnations so old cycles cannot mutate a recreated scope.
+- Push and pull transport requests, outbox claim/release, dead-letter shelving, push settlement and cursor commit carry the captured scope incarnation lease; storage atomically rejects stale lease mutations and transport binds it to the authenticated session so old cycles cannot mutate a recreated scope.
 - Stale in-flight response cannot confirm newer shadow.
 - Wall clock is for persisted timestamps/HLC; monotonic clock is for elapsed duration.
 - No blanket stop-on-first-retry or generic dependency graph.

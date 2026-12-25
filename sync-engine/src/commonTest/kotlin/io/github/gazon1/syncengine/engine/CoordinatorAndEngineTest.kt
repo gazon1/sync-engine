@@ -547,4 +547,34 @@ class SyncEngineTest {
             assertTrue("P-active" in storage.outbox)
             assertTrue("P-old" in storage.outbox)
         }
+
+    @Test
+    fun diagnosticsAssertionErrorIsNotSuppressedByEngine() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            transport.pullPages.add(PullPage(emptyList(), null, false))
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val observerFailure = AssertionError("diagnostics assertion")
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent): Unit = throw observerFailure
+                }
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val thrown =
+                assertFailsWith<AssertionError> {
+                    engine.requestSync()
+                }
+
+            assertTrue(thrown === observerFailure)
+            assertEquals(1, transport.pullCalls.size)
+        }
 }

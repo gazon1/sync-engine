@@ -47,10 +47,16 @@ public interface SyncStorage {
         shadow: SyncShadowRecord,
     )
 
+    /**
+     * Claims up to [limit] pending outbox records for [scope] under [lease].
+     * The adapter must atomically verify [lease] is still live for [scope];
+     * a stale lease must return an empty list and claim nothing.
+     */
     public suspend fun claimOutbox(
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
 
     /**
@@ -68,10 +74,16 @@ public interface SyncStorage {
         lease: SyncScopeLease,
     )
 
-    /** Releases claimed patches without losing the outbox operation or its stable patch id. */
+    /**
+     * Releases claimed patches under [lease] without losing the outbox
+     * operation or its stable patch id. A stale lease is a no-op and must not
+     * affect a recreated scope; genuine storage failures are still reported as
+     * exceptions.
+     */
     public suspend fun releaseClaims(
         scope: SyncScope,
         patchIds: Set<String>,
+        lease: SyncScopeLease,
     )
 
     public suspend fun loadShadow(
@@ -80,10 +92,16 @@ public interface SyncStorage {
         documentId: String,
     ): SyncShadowRecord?
 
+    /**
+     * Stores [record] in the dead-letter set for [scope] under [lease].
+     * Returns `true` when shelved; returns `false` without mutating anything
+     * when [lease] is no longer the live scope incarnation.
+     */
     public suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
-    )
+        lease: SyncScopeLease,
+    ): Boolean
 }
 
 /**

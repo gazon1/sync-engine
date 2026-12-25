@@ -158,16 +158,27 @@ public class PullPhase(
                 // safe events earlier in this page were applied but not committed;
                 // they replay idempotently on the next pull.
                 if (unsafe is ApplyOutcome.Corrupt) {
-                    storage.shelve(
-                        scope,
-                        SyncDeadLetterRecord(
-                            scope = scope,
-                            operationId = stop.event.eventId,
-                            kind = DeadLetterKind.UNREADABLE_INBOUND,
-                            reasonCode = unsafe.reasonCode,
-                            createdAtEpochMillis = wallClock.nowEpochMillis(),
-                        ),
-                    )
+                    val shelved =
+                        storage.shelve(
+                            scope,
+                            SyncDeadLetterRecord(
+                                scope = scope,
+                                operationId = stop.event.eventId,
+                                kind = DeadLetterKind.UNREADABLE_INBOUND,
+                                reasonCode = unsafe.reasonCode,
+                                createdAtEpochMillis = wallClock.nowEpochMillis(),
+                            ),
+                            lease,
+                        )
+                    if (!shelved) {
+                        return PullResult(
+                            PullStatus.SCOPE_GONE,
+                            received,
+                            applied,
+                            pages,
+                            "scope-gone",
+                        )
+                    }
                 }
                 val status =
                     if (unsafe is ApplyOutcome.ScopeGone) {

@@ -68,12 +68,8 @@ public class PushPhase(
         scope: SyncScope,
         lease: SyncScopeLease,
     ): PushSummary {
-        if (!cursorStore.isLeaseCurrent(scope, lease)) {
-            return PushSummary(0, 0, 0, 0, 0)
-        }
-
         val now = wallClock.nowEpochMillis()
-        val claimed = storage.claimOutbox(scope, batchLimit, now)
+        val claimed = storage.claimOutbox(scope, batchLimit, now, lease)
         if (claimed.isEmpty()) {
             return PushSummary(0, 0, 0, 0, 0)
         }
@@ -160,11 +156,10 @@ public class PushPhase(
                     return PushSummary(claimed.size, 0, 0, 0, 0)
                 }
             }
-            if (deadLetters.isNotEmpty() && !cursorStore.isLeaseCurrent(scope, lease)) {
-                return PushSummary(claimed.size, 0, 0, 0, 0)
-            }
             for (deadLetter in deadLetters) {
-                storage.shelve(scope, deadLetter)
+                if (!storage.shelve(scope, deadLetter, lease)) {
+                    return PushSummary(claimed.size, 0, 0, 0, 0)
+                }
             }
 
             try {
@@ -177,7 +172,7 @@ public class PushPhase(
                         reasonCode = null,
                     ),
                 )
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // Diagnostic observers cannot affect the push result.
             }
 
@@ -198,7 +193,7 @@ public class PushPhase(
             var cleanupFailure: Throwable? = null
             withContext(NonCancellable) {
                 try {
-                    storage.releaseClaims(scope, patchIds.toSet())
+                    storage.releaseClaims(scope, patchIds.toSet(), lease)
                 } catch (error: Throwable) {
                     cleanupFailure = error
                 }

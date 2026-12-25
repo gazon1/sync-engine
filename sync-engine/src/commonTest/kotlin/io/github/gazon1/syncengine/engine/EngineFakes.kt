@@ -47,10 +47,20 @@ internal class InMemoryStorage : SyncStorage {
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
     var liveLease: SyncScopeLease? = null
+    var beforeClaim: (suspend () -> Unit)? = null
     var beforeSettle: (suspend () -> Unit)? = null
+    var beforeRelease: (suspend () -> Unit)? = null
+    var beforeShelve: (suspend () -> Unit)? = null
     var onClaim: (suspend () -> Unit)? = null
+    var staleClaimRejections: Int = 0
+        private set
     var staleSettleRejections: Int = 0
         private set
+    var staleReleaseRejections: Int = 0
+        private set
+    var staleShelveRejections: Int = 0
+        private set
+    private var claimsLease: SyncScopeLease? = null
 
     fun shadowKey(
         scope: SyncScope,
@@ -77,7 +87,18 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
+        beforeClaim?.invoke()
+        val live = liveLease
+        if (live != null && live != lease) {
+            staleClaimRejections++
+            return emptyList()
+        }
+        if (claimsLease != null && claimsLease != lease) {
+            claimed.clear()
+        }
+        claimsLease = lease
         val batch =
             outbox.values
                 .filter { it.scope == scope && it.patch.patchId !in claimed }
@@ -176,8 +197,15 @@ internal class InMemoryStorage : SyncStorage {
     override suspend fun releaseClaims(
         scope: SyncScope,
         patchIds: Set<String>,
+        lease: SyncScopeLease,
     ) {
+        beforeRelease?.invoke()
         releaseCalls += scope to patchIds
+        val live = liveLease
+        if (live != null && live != lease) {
+            staleReleaseRejections++
+            return
+        }
         releaseException?.let { throw it }
         patchIds.forEach { claimed.remove(it) }
     }
@@ -191,11 +219,19 @@ internal class InMemoryStorage : SyncStorage {
     override suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
-    ) {
+        lease: SyncScopeLease,
+    ): Boolean {
+        beforeShelve?.invoke()
+        val live = liveLease
+        if (live != null && live != lease) {
+            staleShelveRejections++
+            return false
+        }
         shelveCalls += record
         deadLetters += record
         outbox.remove(record.operationId)
         claimed.remove(record.operationId)
+        return true
     }
 
     fun seedOutbox(record: SyncOutboxRecord) {

@@ -667,6 +667,8 @@ class PushPhaseTest {
 
             store.liveLease = lease2
             storage.liveLease = lease2
+            storage.claimed.clear()
+            storage.claimed.add("P1")
             gate.complete(Unit)
             val staleSummary = first.await()
 
@@ -680,8 +682,9 @@ class PushPhaseTest {
             assertEquals("P1", shadow.inFlightPatchId)
             assertEquals(1L, shadow.confirmedVersion)
             assertTrue("P1" in storage.outbox)
-            assertTrue("P1" !in storage.claimed)
+            assertTrue("P1" in storage.claimed)
             assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertEquals(1, storage.staleReleaseRejections)
             assertTrue(storage.deadLetters.isEmpty())
 
             transport.pushGate = null
@@ -698,7 +701,7 @@ class PushPhaseTest {
         }
 
     @Test
-    fun staleLeaseBeforeTransportSendSkipsPushAndReleasesClaims() =
+    fun staleLeaseBeforeTransportSendSkipsPushAndPreservesNewIncarnationClaims() =
         runTest {
             val lease1 = TestLease("inc-1")
             val lease2 = TestLease("inc-2")
@@ -709,6 +712,8 @@ class PushPhaseTest {
             storage.onClaim = {
                 store.liveLease = lease2
                 storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("P1")
             }
             val transport = InMemoryTransport()
 
@@ -719,8 +724,9 @@ class PushPhaseTest {
             assertTrue(transport.pushCalls.isEmpty())
             assertTrue(storage.settleCalls.isEmpty())
             assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertEquals(1, storage.staleReleaseRejections)
             assertTrue("P1" in storage.outbox)
-            assertTrue("P1" !in storage.claimed)
+            assertTrue("P1" in storage.claimed)
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
             assertEquals("P1", shadow.inFlightPatchId)
             assertEquals(1L, shadow.confirmedVersion)
@@ -759,7 +765,7 @@ class PushPhaseTest {
         }
 
     @Test
-    fun cancellationWithStaleLeaseReleasesClaimsAndPreservesCancellation() =
+    fun cancellationWithStaleLeasePreservesNewIncarnationClaimsAndCancellation() =
         runTest {
             val lease1 = TestLease("inc-1")
             val lease2 = TestLease("inc-2")
@@ -786,14 +792,17 @@ class PushPhaseTest {
 
             store.liveLease = lease2
             storage.liveLease = lease2
+            storage.claimed.clear()
+            storage.claimed.add("P1")
             job.cancel()
             job.join()
 
             val error = observed.await()
             assertTrue(error is CancellationException)
             assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertEquals(1, storage.staleReleaseRejections)
             assertTrue("P1" in storage.outbox)
-            assertTrue("P1" !in storage.claimed)
+            assertTrue("P1" in storage.claimed)
             assertTrue(storage.settleCalls.isEmpty())
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
             assertEquals("P1", shadow.inFlightPatchId)
@@ -814,6 +823,8 @@ class PushPhaseTest {
             storage.beforeSettle = {
                 store.liveLease = lease2
                 storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("P1")
             }
 
             val summary = phase(storage, transport, cursorStore = store).run(testScope)
@@ -824,11 +835,148 @@ class PushPhaseTest {
             assertEquals(lease1, settle.lease)
             assertEquals(1, storage.staleSettleRejections)
             assertTrue("P1" in storage.outbox)
-            assertTrue("P1" !in storage.claimed)
+            assertTrue("P1" in storage.claimed)
             assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertEquals(1, storage.staleReleaseRejections)
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
             assertEquals("P1", shadow.inFlightPatchId)
             assertEquals(1L, shadow.confirmedVersion)
             assertTrue(storage.deadLetters.isEmpty())
+        }
+
+    @Test
+    fun claimOutboxRejectsStaleLeaseAtStorageBoundaryAndLeavesNewIncarnationWork() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", docId = "doc-1")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            storage.beforeClaim = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+            }
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(0, summary.processed)
+            assertEquals(1, storage.staleClaimRejections)
+            assertTrue(transport.pushCalls.isEmpty())
+            assertTrue(storage.settleCalls.isEmpty())
+            assertTrue(storage.releaseCalls.isEmpty())
+            assertTrue("P1" in storage.outbox)
+            assertTrue("P1" !in storage.claimed)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals("P1", shadow.inFlightPatchId)
+            assertEquals(1L, shadow.confirmedVersion)
+
+            storage.beforeClaim = null
+            transport.liveLease = lease2
+            val secondStore = InMemoryCursorStore(liveLease = lease2)
+            val second = phase(storage, transport, cursorStore = secondStore).run(testScope)
+
+            assertEquals(1, second.processed)
+            assertEquals(1, second.accepted)
+            assertTrue("P1" !in storage.outbox)
+            val updated = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(null, updated.inFlightPatchId)
+            assertEquals(10L, updated.confirmedVersion)
+        }
+
+    @Test
+    fun releaseClaimsRejectsStaleLeaseAtStorageBoundaryAndPreservesNewIncarnationClaims() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", docId = "doc-1")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.liveLease = lease1
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            storage.beforeRelease = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("P1")
+            }
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(1, summary.accepted)
+            assertEquals(1, storage.staleReleaseRejections)
+            assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertTrue("P1" in storage.claimed)
+            assertTrue("P1" !in storage.outbox)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(10L, shadow.confirmedVersion)
+        }
+
+    @Test
+    fun staleLeaseAtPushShelveBoundaryDoesNotDeadLetterAndPreservesNewIncarnationClaims() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", docId = "doc-1")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.liveLease = lease1
+            transport.pushResult =
+                PushBatchResult(listOf(PushOutcome.TerminalRejected("P1", "too_old")))
+            storage.beforeShelve = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("P1")
+            }
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(0, summary.accepted)
+            assertEquals(0, summary.retried)
+            assertEquals(0, summary.deadLettered)
+            assertEquals(1, storage.staleShelveRejections)
+            assertEquals(1, storage.staleReleaseRejections)
+            assertTrue(storage.deadLetters.isEmpty())
+            assertTrue(storage.shelveCalls.isEmpty())
+            assertTrue(storage.releaseCalls.any { "P1" in it.second })
+            assertTrue("P1" in storage.outbox)
+            assertTrue("P1" in storage.claimed)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals("P1", shadow.inFlightPatchId)
+            assertEquals(1L, shadow.confirmedVersion)
+        }
+
+    @Test
+    fun diagnosticsAssertionErrorIsNotSuppressed() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
+            val observerFailure = AssertionError("diagnostics assertion")
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent): Unit = throw observerFailure
+                }
+
+            val thrown =
+                assertFailsWith<AssertionError> {
+                    phase(storage, transport, diagnostics = diagnostics).run(testScope)
+                }
+
+            assertTrue(thrown === observerFailure)
+            assertEquals(1, storage.settleCalls.size)
+            assertTrue("P1" !in storage.outbox)
+            assertTrue(storage.releaseCalls.isNotEmpty())
         }
 }

@@ -44,7 +44,7 @@ public interface SyncScopeLease
 - SyncScope is a local persistence partition only, never an authorization credential.
 - Empty profileId account-scope meaning is resolved by Sing's adapter, not engine.
 - nodeId is stable consumer-provided HLC node identity; library does not generate/register it.
-- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, push settlement and cursor commit so stale cycles after scope deletion/recreation or account switch cannot mutate a recreated scope or use a newer session.
+- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, outbox claim/release, dead-letter shelving, push settlement and cursor commit so stale cycles after scope deletion/recreation or account switch cannot mutate a recreated scope or use a newer session.
 - Server identity comes exclusively from authenticated transport session. No transport API accepts ownerId/profileId as authorization override; adapters must not serialize local owner/profile IDs as server identity.
 
 ## 4. Generic document and lossless values
@@ -224,16 +224,29 @@ public interface SyncTransport {
 
 public interface SyncStorage {
     public suspend fun enqueueWithShadow(outbox: SyncOutboxRecord, shadow: SyncShadowRecord)
-    public suspend fun claimOutbox(scope: SyncScope, limit: Int, nowEpochMillis: Long): List<SyncOutboxRecord>
+    public suspend fun claimOutbox(
+        scope: SyncScope,
+        limit: Int,
+        nowEpochMillis: Long,
+        lease: SyncScopeLease,
+    ): List<SyncOutboxRecord>
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
         lease: SyncScopeLease,
     )
-    public suspend fun releaseClaims(scope: SyncScope, patchIds: Set<String>)
+    public suspend fun releaseClaims(
+        scope: SyncScope,
+        patchIds: Set<String>,
+        lease: SyncScopeLease,
+    )
     public suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
-    public suspend fun shelve(scope: SyncScope, record: SyncDeadLetterRecord)
+    public suspend fun shelve(
+        scope: SyncScope,
+        record: SyncDeadLetterRecord,
+        lease: SyncScopeLease,
+    ): Boolean
 }
 
 public interface SyncCursorStore {
@@ -257,7 +270,7 @@ SyncDiagnostics.record is observational: an exception from a diagnostics observe
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
 - Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; per-patch outcomes and opaque cursor.
-- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically rejects push settlement when the supplied incarnation lease is no longer live for the scope.
+- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving; a stale claim returns an empty list and claims nothing, stale settlement/release are no-ops, and stale shelving returns false without mutating the recreated scope.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
 - EventApplier: app delegates one event to existing per-document handlers.
 - HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
@@ -270,14 +283,14 @@ Port ownership:
 - Sing core-database remains owner of same Room database/schema. No second DB or migration merely for extraction.
 - Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch.
 - Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
-- Claim release on cancellation/failure must not lose outbox operation or stable patch ID.
+- Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope; genuine storage failures still propagate.
 - Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
 - Every push outcome settles independently; partial success is valid.
 - Do NOT add blanket stop-on-first-retry. Sing currently continues later independent batches after retryable outcomes. Stop only when explicit dependency/order says later work depends on failed work. V1 adds no generic dependency graph.
 - RetryableFailure and DeliveryUnknown preserve operation identity and retry budget.
 - Coalesce only pending work for same scope + document identity while preserving shadow diff and in-flight guard.
 - Scope deletion/switch is a barrier against old-scope apply, settlement and cursor commit.
-- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, push settlement validates it atomically, and pull fetch/apply/commit reject stale leases so old work cannot mutate a recreated scope.
+- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, every outbox claim/release, dead-letter shelve and push settlement validates it atomically in storage, and pull fetch/apply/commit reject stale leases so old work cannot mutate a recreated scope.
 
 ## 10. Sing source mapping: reuse, adapt, keep
 

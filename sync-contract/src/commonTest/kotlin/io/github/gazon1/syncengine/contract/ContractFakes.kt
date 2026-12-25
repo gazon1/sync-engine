@@ -32,6 +32,7 @@ internal class RecordingStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        lease: SyncScopeLease,
     ): List<SyncOutboxRecord> = claimResult
 
     override suspend fun settlePushOutcomes(
@@ -47,6 +48,7 @@ internal class RecordingStorage : SyncStorage {
     override suspend fun releaseClaims(
         scope: SyncScope,
         patchIds: Set<String>,
+        lease: SyncScopeLease,
     ) {
         releaseCalls += scope to patchIds
     }
@@ -60,8 +62,10 @@ internal class RecordingStorage : SyncStorage {
     override suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
-    ) {
+        lease: SyncScopeLease,
+    ): Boolean {
         shelveCalls += scope to record
+        return true
     }
 }
 

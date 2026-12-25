@@ -407,6 +407,41 @@ class PullPhaseTest {
         }
 
     @Test
+    fun staleLeaseAtShelveBoundaryDoesNotDeadLetterCorruptEventAndReturnsScopeGone() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            val applier = InMemoryApplier()
+            applier.behavior = { _, _, event ->
+                if (event.eventId == "bad") {
+                    ApplyOutcome.Corrupt("undecodable")
+                } else {
+                    ApplyOutcome.Applied
+                }
+            }
+            transport.pullPages.add(
+                page(testEvent("e1"), testEvent("bad"), next = "c1", hasMore = false),
+            )
+            storage.beforeShelve = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+            }
+
+            val result = phase(transport, store, applier, storage).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals(2, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(1, storage.staleShelveRejections)
+            assertTrue(storage.deadLetters.isEmpty())
+            assertTrue(storage.shelveCalls.isEmpty())
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
     fun restartedPullWithNewLeaseCanCommitFromPreviousCursor() =
         runTest {
             val transport = InMemoryTransport()

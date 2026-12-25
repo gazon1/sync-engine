@@ -106,7 +106,7 @@ public class SyncEngine(
                     durationNanos = durationNanos,
                 ),
             )
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // Diagnostic observers cannot affect the cycle result.
         }
 
