@@ -106,7 +106,7 @@ jobs:
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
     - name: Build JVM artifacts
-      run: ./gradlew :sync-contract:jvmJar :sync-engine:jvmJar :sync-testkit:jvmJar :examples:assemble --console=plain
+      run: ./gradlew :sync-contract:jvmJar :sync-engine:jvmJar :examples:assemble --console=plain
   android-compile:
     name: Android compilation
     runs-on: ubuntu-latest
@@ -142,7 +142,7 @@ jobs:
         yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
         "$sdkmanager" "platforms;android-36"
     - name: Compile Android targets
-      run: ./gradlew :sync-contract:compileAndroidMain :sync-engine:compileAndroidMain :sync-testkit:compileAndroidMain --console=plain
+      run: ./gradlew :sync-contract:compileAndroidMain :sync-engine:compileAndroidMain --console=plain
   static-checks:
     name: Static checks
     runs-on: ubuntu-latest

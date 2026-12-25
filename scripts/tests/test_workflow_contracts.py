@@ -276,16 +276,18 @@ class BuildWorkflowContractTest(unittest.TestCase):
         runs = commands(self.ci, "jvm-build")
         gradle = [run for run in runs if "./gradlew" in run]
         self.assertEqual(1, len(gradle))
-        for task in (":sync-contract:jvmJar", ":sync-engine:jvmJar", ":sync-testkit:jvmJar", ":examples:assemble"):
+        for task in (":sync-contract:jvmJar", ":sync-engine:jvmJar", ":examples:assemble"):
             self.assertIn(task, gradle[0])
+        self.assertNotIn("sync-testkit", gradle[0])
         self.assertNotIn("jvmTest", gradle[0])
 
     def test_android_lane_compiles_supported_targets_only(self) -> None:
         runs = commands(self.ci, "android-compile")
         gradle = [run for run in runs if "./gradlew" in run]
         self.assertEqual(1, len(gradle))
-        for module in ("sync-contract", "sync-engine", "sync-testkit"):
+        for module in ("sync-contract", "sync-engine"):
             self.assertIn(f":{module}:compileAndroidMain", gradle[0])
+        self.assertNotIn("sync-testkit", gradle[0])
         self.assertNotIn("connectedAndroidTest", gradle[0])
         self.assertNotIn("ios", gradle[0].lower())
 

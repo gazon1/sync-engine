@@ -114,7 +114,7 @@ jobs {
       Policy.setupGradle()
       new {
         name = "Build JVM artifacts"
-        run = "./gradlew :sync-contract:jvmJar :sync-engine:jvmJar :sync-testkit:jvmJar :examples:assemble --console=plain"
+        run = "./gradlew :sync-contract:jvmJar :sync-engine:jvmJar :examples:assemble --console=plain"
       }
     }
   }
@@ -130,7 +130,7 @@ jobs {
       Policy.setupAndroidSdk()
       new {
         name = "Compile Android targets"
-        run = "./gradlew :sync-contract:compileAndroidMain :sync-engine:compileAndroidMain :sync-testkit:compileAndroidMain --console=plain"
+        run = "./gradlew :sync-contract:compileAndroidMain :sync-engine:compileAndroidMain --console=plain"
       }
     }
   }
