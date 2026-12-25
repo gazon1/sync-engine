@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 **The public API of Sync Engine is pre-stable.** Versions below `1.0.0` carry no compatibility guarantee: a released version is a distribution coordinate, not a promise of API stability.
 
+# [0.3.0](https://github.com/gazon1/sync-engine/compare/v0.2.0...v0.3.0) (2026-12-25)
+
+### Bug Fixes
+
+* **sync-contract:** make the settlement marker normative as the claimed patch id ([354c174](https://github.com/gazon1/sync-engine/commit/354c174f5482995c0f859724498598b5acde8991))
+* **workflows:** clean the temporary file of a failed preparation ([8835758](https://github.com/gazon1/sync-engine/commit/8835758191319b4148467beaac9860129efa34e9))
+* **workflows:** close the descriptor of a failed restoration ([a94cd67](https://github.com/gazon1/sync-engine/commit/a94cd6796b53627458f52d1c392361511e189994))
+* **workflows:** remove the workflows a failed publication created ([4716e76](https://github.com/gazon1/sync-engine/commit/4716e76bf14aa752c239b714eb025f981a48fe83))
+
+### Features
+
+* **sync-contract:** carry adapter data for events, shadows and dead letters ([7e312c2](https://github.com/gazon1/sync-engine/commit/7e312c23b804515673175e0fbfe9a98d54b05a65)), references [#6](https://github.com/gazon1/sync-engine/issues/6) [#7](https://github.com/gazon1/sync-engine/issues/7)
+* **sync-contract:** carry per-patch scope on transport push ([446651b](https://github.com/gazon1/sync-engine/commit/446651b8e5eae76cced40ad7b3421f21a7303d0a)), references [#6](https://github.com/gazon1/sync-engine/issues/6) [#7](https://github.com/gazon1/sync-engine/issues/7)
+* **sync-contract:** pass active push scope to transport ([cfb63e5](https://github.com/gazon1/sync-engine/commit/cfb63e509d3e49e2f224e3d7730f7ccc22700460)), references [#6](https://github.com/gazon1/sync-engine/issues/6) [#7](https://github.com/gazon1/sync-engine/issues/7)
+
 # [0.2.0](https://github.com/gazon1/sync-engine/compare/v0.1.0...v0.2.0) (2026-12-25)
 
 ### Features
