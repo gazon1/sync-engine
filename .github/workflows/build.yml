@@ -40,6 +40,71 @@ jobs:
           include_empty_in_summary: false
           skip_success_summary: true
 
+  # Release automation policy. semantic-release is the single authoritative version
+  # calculator: its commit-analysis rules, the version-sync plugin, the notes limit, the
+  # changelog decision and the guarded release workflow are asserted here instead of
+  # being discovered while a release is being cut.
+  release-policy:
+    name: Release automation policy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Fetch main for the commitlint range
+        run: git fetch --no-tags --force origin main:refs/remotes/origin/main
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+      - name: Install the release toolchain from the lockfile
+        run: npm ci
+      - name: Lint PR commit messages
+        run: npm run lint:commits
+      - name: Lint PR title
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$PR_TITLE" | npx commitlint
+      - name: Run the semantic-release policy tests
+        run: scripts/test-release-policy.sh
+
+  # The aggregate status check that the branch protection on main requires ("CI gate").
+  # It runs even when one of the jobs it depends on failed (always()) and only succeeds
+  # when every one of them succeeded, so the required status is always reported and never
+  # reports success for a broken build. The release job needs this gate, so a release can
+  # only be published from a commit whose CI was green.
+  ci-gate:
+    name: CI gate
+    runs-on: ubuntu-latest
+    needs:
+      - build
+      - release-policy
+    if: always()
+    permissions:
+      contents: read
+    steps:
+      - name: Verify the jobs of this workflow succeeded
+        env:
+          BUILD: ${{ needs.build.result }}
+          RELEASE_POLICY: ${{ needs.release-policy.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for job in BUILD RELEASE_POLICY; do
+            result="${!job}"
+            if [ "$result" != "success" ]; then
+              echo "::error::$job did not succeed (result: $result)"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::not every required check of this workflow passed"
+            exit 1
+          fi
+          echo "every required check of this workflow passed"
+
   dependency-submission:
     name: Submit dependency graph
     runs-on: ubuntu-latest
@@ -54,3 +119,17 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v6
       - uses: gradle/actions/dependency-submission@v6
+
+  # Release automation. Runs only on a push to main, only after the "CI gate" aggregate
+  # succeeded, and only for the commit that gate verified. The reusable workflow owns the
+  # dry-run vs publish separation, the main-tip checks and the minimal token permissions;
+  # see .github/workflows/semantic-release.yml and docs/releasing.md.
+  release:
+    name: Semantic release
+    needs: [ ci-gate ]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/semantic-release.yml
+    with:
+      publish: true
+    permissions:
+      contents: write
