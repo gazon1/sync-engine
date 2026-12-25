@@ -14,10 +14,11 @@ The `verifyJitpackClasspaths` tasks assert the exact requested version on every 
 `com.github.gazon1.sync-engine` module, check the transitive dependency
 `:sync-engine` -> `:sync-contract`, and reject Android AARs on JVM classpaths.
 
-The published modules currently carry no public API - the synchronization contract is still
-being defined - so the probes verify that the published artifacts are on the classpath of a
-real consumer build instead of calling library types. The probe files are the place where the
-first public API usage will be added.
+The probes verify that the published artifacts are on the classpath of a real consumer build
+and that the published contract is usable from the outside: a consumer implements the wall
+clock and the monotonic clock ports of the contract and builds its own scope. The scenario
+that runs the engine itself lives in `samples/local-consumer`, which resolves the same two
+artifacts from a staging repository of the library build.
 
 Run it from the repository root against an immutable tag (or a commit for pre-release checks):
 
