@@ -53,8 +53,9 @@ public data class PullResult(
  *
  * Apply and commit are separate; there is no page-wide transaction over arbitrary
  * handlers. A crash after apply but before commit replays the same events, so the
- * applier must be idempotent. Both apply and commit validate the captured scope
- * incarnation lease.
+ * applier must be idempotent. [SyncEventApplier] applies each event while atomically
+ * validating the captured scope incarnation lease in its own transaction; commit
+ * validates the same captured lease.
  */
 public class PullPhase(
     private val transport: SyncTransport,
@@ -131,24 +132,46 @@ public class PullPhase(
 
             received += page.events.size
 
-            if (page.hasMore && page.nextCursor == null) {
-                return PullResult(
-                    PullStatus.FAILED,
-                    received,
-                    applied,
-                    pages,
-                    "invalid-page:has-more-without-next-cursor",
-                )
+            if (page.hasMore) {
+                if (page.nextCursor == null) {
+                    return PullResult(
+                        PullStatus.FAILED,
+                        received,
+                        applied,
+                        pages,
+                        "invalid-page:has-more-without-next-cursor",
+                    )
+                }
+                if (page.nextCursor == cursor) {
+                    return PullResult(
+                        PullStatus.HELD,
+                        received,
+                        applied,
+                        pages,
+                        "invalid-page:no-cursor-progress",
+                    )
+                }
             }
 
-            if (page.hasMore && page.nextCursor == cursor) {
-                return PullResult(
-                    PullStatus.HELD,
-                    received,
-                    applied,
-                    pages,
-                    "invalid-page:no-cursor-progress",
-                )
+            if (page.events.isNotEmpty()) {
+                if (page.nextCursor == null) {
+                    return PullResult(
+                        PullStatus.FAILED,
+                        received,
+                        applied,
+                        pages,
+                        "invalid-page:events-without-next-cursor",
+                    )
+                }
+                if (page.nextCursor == cursor) {
+                    return PullResult(
+                        PullStatus.HELD,
+                        received,
+                        applied,
+                        pages,
+                        "invalid-page:no-cursor-progress",
+                    )
+                }
             }
 
             val stop = applyPage(scope, lease, page.events) { applied++ }
@@ -190,7 +213,7 @@ public class PullPhase(
             }
 
             val nextCursor = page.nextCursor
-            if (nextCursor != null) {
+            if (nextCursor != null && nextCursor != cursor) {
                 try {
                     // Conditional commit against the same captured lease. Reusing the
                     // original checkpoint means a scope deletion/recreation mid-cycle

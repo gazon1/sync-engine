@@ -6,10 +6,10 @@ These are design constraints, not optional preferences. Any change affecting one
 
 1. Fetching remote data must not mutate local application state.
 2. Events are validated and applied in server order.
-3. Cursor advances only after every event covered by the proposed cursor has a safe outcome.
+3. Cursor advances only after every event covered by the proposed cursor has a safe outcome. A non-empty page without an advancing cursor cannot be applied or committed; an empty final page without progress completes without writing the cursor.
 4. Apply and cursor commit are separate; do not claim a page-wide transaction across handlers and cursor persistence.
 5. Crash after apply and before commit causes replay; replay must be idempotent.
-6. Apply and cursor commit validate the same scope-incarnation/liveness lease.
+6. Apply and cursor commit validate the same scope-incarnation/liveness lease; event application checks the lease atomically in the same transaction or atomic boundary as the event mutation, without a page-wide transaction.
 7. Corrupt, unsupported, retryable or scope-gone outcomes hold cursor; never skip an unsafe event.
 
 ## Identity and delivery
@@ -27,7 +27,7 @@ These are design constraints, not optional preferences. Any change affecting one
 15. Enqueue plus shadow marker is one atomic storage operation.
 16. Ordered work stops at retry only when later work explicitly depends on it. No blanket stop-on-first-retry.
 17. Cancellation is not successful commit and must not lose claimed work.
-18. Old-incarnation work cannot mutate a recreated scope; outbox claim/release, dead-letter shelving, push settlement, apply and cursor commit validate the captured lease atomically at their storage boundary.
+18. Old-incarnation work cannot mutate a recreated scope; outbox claim/release, dead-letter shelving and push settlement validate the captured lease atomically at storage, event application validates it atomically in the consumer event-applier transaction, and fetch and cursor commit reject stale leases.
 
 ## Recovery and observability
 

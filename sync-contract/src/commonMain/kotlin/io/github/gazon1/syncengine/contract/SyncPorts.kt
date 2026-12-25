@@ -118,7 +118,15 @@ public interface SyncCursorStore {
     )
 }
 
-/** Delegates one pull event to the consumer's per-document application handlers. */
+/**
+ * Delegates one pull event to the consumer's per-document application handlers.
+ *
+ * The consumer adapter must atomically verify [lease] against the active
+ * incarnation of [scope] in the same transaction or atomic boundary that applies
+ * [event]. The check and event mutation must not be separate unprotected
+ * operations; no page-wide transaction is required. If [lease] is stale, return
+ * [ApplyOutcome.ScopeGone] without changing any state.
+ */
 public interface SyncEventApplier {
     public suspend fun apply(
         scope: SyncScope,

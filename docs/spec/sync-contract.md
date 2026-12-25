@@ -205,9 +205,9 @@ Rules:
 3. RetryableFailure, Corrupt, Unsupported or ScopeGone holds cursor at last safe checkpoint. Never skip an unsafe event.
 4. Apply and cursor commit are separate operations. There is NO page-wide transaction across arbitrary event handlers and cursor persistence.
 5. Crash after apply but before commit causes replay; event application must be idempotent or detect prior application.
-6. Apply and commit validate the same scope incarnation lease. Stale cycles cannot mutate or advance cursor after profile deletion/recreation or account switch.
+6. Apply and commit validate the same scope incarnation lease. The consumer `SyncEventApplier` adapter must atomically verify the supplied lease against the active incarnation of the scope in the same transaction or atomic boundary that applies one event, returning `ScopeGone` without changing any state when stale; checking the lease and applying the event as separate unprotected operations is not allowed. There is no page-wide transaction across handlers and cursor persistence. Stale cycles cannot mutate or advance cursor after profile deletion/recreation or account switch.
 7. hasMore causes another fetch from the newly committed cursor; never commit a cursor covering an unsafe/unprocessed suffix.
-8. A page with hasMore == true must provide a nextCursor different from the cursor used to request it. A null nextCursor invalidates the page without applying or committing; a repeated cursor is no progress and holds the last committed cursor without applying or committing.
+8. A page with `hasMore == true` must provide a `nextCursor` different from the cursor used to request it. A page containing events must also provide a `nextCursor` different from the cursor used to request it, regardless of `hasMore`: a null `nextCursor` invalidates the page without applying or committing, and a repeated cursor is no progress and holds the last committed cursor without applying or committing. An empty final page with a null or repeated `nextCursor` completes successfully without writing the cursor; an empty page that reports an advancing `nextCursor` commits it even when `hasMore == false`. The engine never derives a cursor from `SyncEvent` content; the consumer transport adapter must translate the authoritative server page position into `nextCursor`.
 9. Reaching the per-cycle page bound while hasMore is still true holds the last safely committed cursor with a stable page-limit reason; it never reports COMMITTED and does not fetch again in that cycle.
 
 ## 8. Required ports
@@ -272,7 +272,7 @@ Port ownership:
 - Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; per-patch outcomes and opaque cursor.
 - Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving; a stale claim returns an empty list and claims nothing, stale settlement/release are no-ops, and stale shelving returns false without mutating the recreated scope.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
-- EventApplier: app delegates one event to existing per-document handlers.
+- EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. There is no page-wide transaction.
 - HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
 - WallClock/MonotonicClock: consumer/platform provides distinct time sources.
 - Diagnostics: app receives typed non-sensitive stage/outcome events.
@@ -290,7 +290,7 @@ Port ownership:
 - RetryableFailure and DeliveryUnknown preserve operation identity and retry budget.
 - Coalesce only pending work for same scope + document identity while preserving shadow diff and in-flight guard.
 - Scope deletion/switch is a barrier against old-scope apply, settlement and cursor commit.
-- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, every outbox claim/release, dead-letter shelve and push settlement validates it atomically in storage, and pull fetch/apply/commit reject stale leases so old work cannot mutate a recreated scope.
+- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, every outbox claim/release, dead-letter shelve and push settlement validates it atomically in storage, pull event application validates it atomically in the consumer event-applier boundary per event (no page-wide transaction), and pull fetch/commit reject stale leases so old work cannot mutate a recreated scope.
 
 ## 10. Sing source mapping: reuse, adapt, keep
 
@@ -327,6 +327,7 @@ Engine commonTest, deterministic fakes/clocks and no sleeps:
 - three dead-letter categories remain distinct;
 - cancellation releases claims without losing work;
 - unsafe pull outcome holds cursor; safe outcomes permit commit;
+- non-empty pull pages require an advancing nextCursor before apply; empty terminal pages without progress complete without a cursor write;
 - crash after apply before commit replays idempotently;
 - old lease after scope deletion/recreation prevents apply/commit;
 - wall-clock jumps do not affect monotonic timeout; persisted timestamps use wall clock;
