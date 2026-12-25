@@ -3,17 +3,24 @@ package io.github.gazon1.syncengine.contract
 /**
  * The exact in-flight marker that one claimed patch is expected to carry.
  *
- * [value] must equal `SyncShadowRecord.inFlightPatchId` of the shadow that owns the
- * claimed patch for a settlement to match. The engine submits the claimed patch id as
- * that marker, because that is the marker Sing's guarded shadow update compares
- * (`in_flight_patch_id = :patchId`); an adapter that stores a different marker text
- * must hand the engine the marker it actually stores.
+ * The marker of a claimed patch IS that patch's id: the engine builds it as
+ * `SyncInFlightMarker(patchId)`, because that is the marker Sing's guarded shadow
+ * update compares (`in_flight_patch_id = :patchId`). No other marker value can be
+ * submitted through the public API, and none is needed: the adapter stores the
+ * claimed patch id in `SyncShadowRecord.inFlightPatchId`, and the settlement compares
+ * exactly those two values.
  *
- * The named type exists because both the patch id and the marker are strings that
- * answer different questions: the settlement map key answers "which operation is
- * this?", the marker answers "which marker must the shadow carry?". A
- * `Map<String, String>` cannot state that difference, and a swapped key/value pair
- * settles the wrong shadow.
+ * [value] must therefore equal `SyncShadowRecord.inFlightPatchId` of the shadow that
+ * owns the claimed patch for a settlement to match. A missing shadow, a missing marker
+ * or a marker that differs from the stored one is not a match: that outcome is skipped
+ * without changing shadow, outbox, attempt, retry or dead-letter state, so an older
+ * response can neither confirm nor clear a newer in-flight patch.
+ *
+ * The named type exists because the operation identity and the marker are different
+ * concepts, even though the marker text is the patch id: the settlement map key
+ * answers "which operation is this?", the marker answers "which marker must the
+ * shadow carry?". A `Map<String, String>` cannot state that difference, and a swapped
+ * key/value pair settles the wrong shadow.
  */
 public data class SyncInFlightMarker(
     val value: String,

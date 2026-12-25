@@ -24,8 +24,9 @@ class SettlementMarkerTest {
     @Test
     fun markerIsNotConfusableWithTheOperationIdentityItGuards() {
         // The settlement map is keyed by the operation identity and holds the
-        // expected marker. The two are different questions, and the marker type
-        // keeps them apart even when both hold the same text.
+        // expected marker. The marker of a claimed patch is that patch's id, but
+        // the two stay different concepts: the marker type keeps them apart even
+        // when both hold the same text.
         val patchId = "patch-7"
         val marker = SyncInFlightMarker(patchId)
 

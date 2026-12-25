@@ -92,8 +92,10 @@ public interface SyncStorage {
      * For each outcome the adapter identifies the shadow by the original
      * [recordScopes][patchId] scope and the documentType/documentId of the
      * matching outbox record, then compares its in-flight marker against
-     * [expectedInFlightMarkers][patchId].value, which is the exact marker expected
-     * for that patch (the engine submits the claimed patch id as that marker).
+     * [expectedInFlightMarkers][patchId].value. The marker of a claimed patch is
+     * always that patch's id, so the adapter must store the claimed patch id in the
+     * shadow's `SyncShadowRecord.inFlightPatchId`; no other marker value can be
+     * submitted through this API.
      * The outbox record, shadow and expected marker must all exist and equal the
      * shadow's in-flight marker exactly; missing or mismatched state skips that
      * outcome without changing shadow, outbox, attempt, retry or dead-letter
@@ -102,7 +104,7 @@ public interface SyncStorage {
      *
      * The two maps answer different questions and must not be mixed up:
      * [expectedInFlightMarkers] is keyed by the stable operation identity
-     * (`PushOutcome.patchId`) and holds the marker text the shadow must carry,
+     * (`PushOutcome.patchId`) and holds the marker the shadow must carry,
      * while [recordScopes] is keyed by the same operation identity and holds the
      * original scope of that outbox record.
      */

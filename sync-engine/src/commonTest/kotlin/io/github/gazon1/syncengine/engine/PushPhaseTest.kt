@@ -92,12 +92,15 @@ class PushPhaseTest {
     fun settlementWithMarkerDifferentFromTheShadowMarkerIsSkippedWithoutMutatingState() =
         runTest {
             val storage = InMemoryStorage()
-            seedPending(storage, "P1", docId = "doc-1")
+            // The engine always submits the claimed patch id as the marker, so the
+            // only way the markers differ is a newer in-flight patch of the same
+            // document: the shadow carries P2 while the response settles P1.
+            seedPending(storage, "P1", docId = "doc-1", inFlight = "P2")
 
             storage.settlePushOutcomes(
                 scope = testScope,
                 outcomes = listOf(PushOutcome.Accepted("P1", 5L)),
-                expectedInFlightMarkers = mapOf("P1" to SyncInFlightMarker("another-marker")),
+                expectedInFlightMarkers = mapOf("P1" to SyncInFlightMarker("P1")),
                 recordScopes = mapOf("P1" to testScope),
                 lease = TestLease("inc-1"),
             )
@@ -105,9 +108,32 @@ class PushPhaseTest {
             assertEquals(listOf("P1"), storage.guardedSkips)
             assertTrue("P1" in storage.outbox)
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
-            assertEquals("P1", shadow.inFlightPatchId)
+            // The newer in-flight marker is not cleared by the older response.
+            assertEquals("P2", shadow.inFlightPatchId)
             // The confirmed state is untouched by a skipped settlement.
             assertEquals(1L, shadow.confirmedVersion)
+        }
+
+    @Test
+    fun acceptedOutcomeSettlesShadowCarryingTheClaimedPatchId() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            // The adapter stores the claimed patch id in the shadow's in-flight
+            // marker; that is the marker the engine submits for this patch.
+            seedPending(storage, "P1", docId = "doc-1", inFlight = "P1")
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 42L)))
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(1, summary.accepted)
+            val settle = storage.settleCalls.single()
+            assertEquals(SyncInFlightMarker("P1"), settle.expectedMarkers["P1"])
+            assertTrue(storage.guardedSkips.isEmpty())
+            assertTrue("P1" !in storage.outbox)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(42L, shadow.confirmedVersion)
         }
 
     @Test
