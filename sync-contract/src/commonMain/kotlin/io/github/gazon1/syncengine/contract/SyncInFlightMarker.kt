@@ -5,10 +5,16 @@ package io.github.gazon1.syncengine.contract
  *
  * The marker of a claimed patch IS that patch's id: the engine builds it as
  * `SyncInFlightMarker(patchId)`, because that is the marker Sing's guarded shadow
- * update compares (`in_flight_patch_id = :patchId`). No other marker value can be
- * submitted through the public API, and none is needed: the adapter stores the
- * claimed patch id in `SyncShadowRecord.inFlightPatchId`, and the settlement compares
- * exactly those two values.
+ * update compares (`in_flight_patch_id = :patchId`). The adapter stores the claimed
+ * patch id in `SyncShadowRecord.inFlightPatchId`, and the settlement compares exactly
+ * those two values.
+ *
+ * The type is public and publicly constructible, so the type itself does not
+ * guarantee that a value equals an operation id; that guarantee belongs to the
+ * engine's construction of the expected marker. A caller that builds its own
+ * `SyncInFlightMarker` must compare it against the actual
+ * `SyncShadowRecord.inFlightPatchId` and must not treat an arbitrary value as
+ * trusted.
  *
  * [value] must therefore equal `SyncShadowRecord.inFlightPatchId` of the shadow that
  * owns the claimed patch for a settlement to match. A missing shadow, a missing marker
