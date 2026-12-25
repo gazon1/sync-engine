@@ -25,6 +25,15 @@ val stagingRepo: String =
         settingsDir.resolve("../../build/local-maven").absolutePath,
     )
 
+// The dependency policy of the consumer: the list of dependencies a consumer of the library
+// must not see in a published artifact. The metadata check of the published artifacts reads
+// the same file, so the list of forbidden dependencies cannot drift apart between the two
+// proofs.
+val forbiddenPolicyPath: String =
+    providers.gradleProperty("forbiddenPolicy").orNull
+        ?: settingsDir.resolve("../../scripts/consumer-dependency-policy.json").absolutePath
+gradle.extra["forbiddenPolicyPath"] = forbiddenPolicyPath
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {

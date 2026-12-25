@@ -36,6 +36,6 @@ echo "Local consumer: verifying the published metadata"
 python3 scripts/check-local-consumer-metadata.py "$staging" "$version"
 
 echo "Local consumer: building the isolated consumer"
-./gradlew -p samples/local-consumer clean     :consumer-jvm:test     :consumer-jvm:verifyLocalConsumerClasspath     :consumer-android:compileDebugKotlin     :consumer-android:verifyLocalConsumerAndroidClasspath     -PstagingRepo="$staging"     -PlibraryVersion="$version"     --console=plain
+./gradlew -p samples/local-consumer clean     :consumer-jvm:test     :consumer-jvm:verifyLocalConsumerClasspath     :consumer-android:compileDebugKotlin     :consumer-android:verifyLocalConsumerAndroidClasspath     -PstagingRepo="$staging"     -PlibraryVersion="$version"     -PforbiddenPolicy="$PWD/scripts/consumer-dependency-policy.json"     --console=plain
 
 echo "Local consumer: verified $version from the staging repository"

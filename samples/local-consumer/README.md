@@ -20,8 +20,8 @@ and then builds this sample. It is the local form of the `consumer` lane of the 
 | --- | --- |
 | The artifacts are consumable as artifacts | The group `io.github.gazon1.syncengine` is resolved through an `exclusiveContent` repository, so no project dependency and no substitution can serve it |
 | The resolved files are the published files | The SHA-1 of every resolved artifact is compared with the `.sha1` file of the staging repository; the Gradle cache may serve the file, the checksum proves the provenance |
-| The runtime graph carries no foreign dependency | The resolved runtime classpath is rejected if it contains test support, Room, Compose, a DI container, Supabase or an application module |
-| The published metadata is complete | `scripts/check-local-consumer-metadata.py` asserts that every artifact published a POM, Gradle module metadata, a JVM jar and an Android AAR, and that the POM declares no forbidden dependency |
+| No graph carries a foreign dependency | The resolved compile graph and the resolved runtime graph of the JVM consumer and of the Android consumer are each rejected if they contain test support, Room, Compose, a DI container, Supabase or an application module - directly or transitively |
+| The published metadata is complete | `scripts/check-local-consumer-metadata.py` asserts that every artifact published a POM, Gradle module metadata, a JVM jar and an Android AAR, and that neither the POM nor any published variant of the Gradle module metadata declares a forbidden dependency |
 | A consumer can implement the ports itself | `consumer-jvm` implements transport, storage, cursor store, event applier, scope provider, wall clock and monotonic clock on its own |
 | The engine runs a real scenario | `consumer-jvm` pushes a local mutation, pulls a remote event, applies it and commits its own cursor |
 | The Android variant carries the same API | `consumer-android` resolves the AAR variants and compiles against the public API of both artifacts |
@@ -53,3 +53,8 @@ settings.gradle.kts the isolated build; the staging repository is passed in as a
 The build needs two properties: `stagingRepo` (the path of the staging repository) and
 `libraryVersion` (the version of the staged artifacts). `scripts/test-local-consumer.sh` passes
 both.
+
+The list of forbidden dependencies is not written in this build: it lives in
+`scripts/consumer-dependency-policy.json`, the single source of truth that the metadata check
+of the published artifacts reads as well. The build receives the path of the policy in the
+`forbiddenPolicy` property; it defaults to the file of this repository.
