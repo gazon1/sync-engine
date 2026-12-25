@@ -1026,7 +1026,9 @@ class PushPhaseTest {
             assertEquals(1, summary.accepted)
             assertEquals(0, summary.retried)
             assertEquals(0, summary.deadLettered)
-            assertEquals(1, recordCalls)
+            // The phase emits one event per boundary it owns (claim, transport,
+            // settlement), and every one of them reaches the failing observer.
+            assertTrue(recordCalls > 1, "the observer was called $recordCalls times")
             assertEquals(1, transport.pushCalls.size)
             assertEquals(1, storage.settleCalls.size)
             assertTrue("P1" !in storage.outbox)
@@ -2192,9 +2194,13 @@ class PushPhaseTest {
             seedPending(storage, "P1", docId = "doc-1")
             transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 10L)))
             val observerFailure = AssertionError("diagnostics assertion")
+            var recordCalls = 0
             val diagnostics =
                 object : SyncDiagnostics {
-                    override fun record(event: SyncDiagnosticEvent): Unit = throw observerFailure
+                    override fun record(event: SyncDiagnosticEvent) {
+                        recordCalls++
+                        throw observerFailure
+                    }
                 }
 
             val thrown =
@@ -2203,9 +2209,13 @@ class PushPhaseTest {
                 }
 
             assertTrue(thrown === observerFailure)
-            assertEquals(1, storage.settleCalls.size)
-            assertTrue("P1" !in storage.outbox)
-            assertTrue(storage.releaseCalls.isNotEmpty())
+            // A fatal observer failure is not suppressed: it aborts the phase at
+            // the first event, before the batch was claimed or sent. Nothing is
+            // lost: the outbox record is untouched and no claim was taken.
+            assertEquals(1, recordCalls)
+            assertTrue(storage.settleCalls.isEmpty())
+            assertTrue("P1" in storage.outbox)
+            assertTrue(storage.releaseCalls.isEmpty())
         }
 
     @Test
@@ -2418,5 +2428,42 @@ class PushPhaseTest {
             assertTrue(outcome is PushOutcome.DeliveryUnknown)
             assertEquals("transport-failure", outcome.reasonCode)
             assertFalse(outcome.reasonCode.contains("top-secret"))
+        }
+
+    @Test
+    fun anEmptyOutboxProducesAZeroSummaryWithoutATransportCall() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+
+            val summary = phase(storage, transport).run(testScope)
+
+            // Nothing to push: the phase claims nothing and never calls the transport.
+            assertEquals(PushSummary(0, 0, 0, 0, 0), summary)
+            assertTrue(transport.pushCalls.isEmpty())
+            assertTrue(storage.settleCalls.isEmpty())
+        }
+
+    @Test
+    fun withoutALiveLeaseThePushDoesNothingAndClaimsNothing() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", docId = "doc-1")
+            // The scope has no live incarnation: there is no lease to work under.
+            val cursorStore = InMemoryCursorStore(liveLease = null)
+
+            val summary =
+                PushPhase(
+                    transport,
+                    storage,
+                    cursorStore,
+                    MutableWallClock(),
+                ).run(testScope)
+
+            assertEquals(PushSummary(0, 0, 0, 0, 0), summary)
+            assertTrue(transport.pushCalls.isEmpty())
+            // The pending record is untouched: a dead scope loses no work.
+            assertTrue("P1" in storage.outbox)
         }
 }

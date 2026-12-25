@@ -237,8 +237,13 @@ class SyncEngineTest {
             assertNotNull(ran.durationNanos)
             assertTrue(ran.durationNanos < 1_000_000_000L, "duration was ${ran.durationNanos}")
 
-            val cycleEvent = diagnostics.events.single { it.stage == SyncDiagnosticStage.CYCLE }
-            assertEquals(SyncDiagnosticOutcome.SUCCEEDED, cycleEvent.outcome)
+            // The engine emits a start and an end event for the cycle; the end
+            // event carries the outcome and the measured duration.
+            val cycleEvent =
+                diagnostics.events.single {
+                    it.stage == SyncDiagnosticStage.CYCLE &&
+                        it.outcome == SyncDiagnosticOutcome.SUCCEEDED
+                }
             assertEquals(ran.durationNanos, cycleEvent.durationNanos)
 
             // The push used the wall clock for its claim timestamp (persisted time source).
@@ -405,7 +410,9 @@ class SyncEngineTest {
             assertNotNull(ran.push)
             assertNotNull(ran.pull)
             assertEquals(PullStatus.COMMITTED, ran.pull.status)
-            assertEquals(1, recordCalls)
+            // The engine and its phases report every boundary they own, and the
+            // failing observer sees all of them; none of them changes the result.
+            assertTrue(recordCalls > 1, "the observer was called ${'$'}recordCalls times")
             assertEquals(1, transport.pullCalls.size)
         }
 
@@ -443,7 +450,9 @@ class SyncEngineTest {
                 }
 
             assertTrue(thrown === primaryFailure)
-            assertEquals(0, recordCalls)
+            // The observer is called during the cycle and its own failure is
+            // isolated: the settlement failure is still the one that propagates.
+            assertTrue(recordCalls > 0, "the observer was called ${'$'}recordCalls times")
             assertTrue("P1" in storage.outbox)
             assertTrue(storage.releaseCalls.isNotEmpty())
         }
@@ -557,9 +566,13 @@ class SyncEngineTest {
             val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
             val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
             val observerFailure = AssertionError("diagnostics assertion")
+            var recordCalls = 0
             val diagnostics =
                 object : SyncDiagnostics {
-                    override fun record(event: SyncDiagnosticEvent): Unit = throw observerFailure
+                    override fun record(event: SyncDiagnosticEvent) {
+                        recordCalls++
+                        throw observerFailure
+                    }
                 }
             val engine =
                 SyncEngine(
@@ -574,7 +587,10 @@ class SyncEngineTest {
                     engine.requestSync()
                 }
 
+            // A fatal observer failure is not suppressed: it aborts the cycle at
+            // the first event, before any transport call.
             assertTrue(thrown === observerFailure)
-            assertEquals(1, transport.pullCalls.size)
+            assertEquals(1, recordCalls)
+            assertEquals(0, transport.pullCalls.size)
         }
 }
