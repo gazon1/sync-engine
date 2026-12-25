@@ -237,3 +237,15 @@ together with its consequences:
 | Static analysis | `./gradlew detektAll` and `python3 scripts/ktlint-lint.py --require` |
 | Binary API baseline | `./gradlew checkKotlinAbi` |
 | Independent consumer | `scripts/test-local-consumer.sh` |
+
+## The evidence of the source application
+
+The Room transactions, the SQL/PostgreSQL evidence and the JSON/Protobuf parity are not
+provable here: this repository has no database and no codec. Their evidence is the CI of the
+source application:
+
+| Evidence | Where |
+| --- | --- |
+| The merged source pull request [#3944](https://github.com/gazon1/sing/pull/3944) and its CI | [run 51781973351](https://github.com/gazon1/sing/actions/runs/51781973351) - the `CI gate`, `Affected tests`, `Static gates` and `Android` jobs are green |
+| The Room transaction and liveness tests of the application | `shared/src/jvmTest/kotlin/com/singularity/todo/core/sync/SyncDaoGuardContractTest.kt`, `SyncDeadLetterDaoStatementsTest.kt` and `SyncDeadLetterProfileTest.kt` of the source application |
+| The JSON/Protobuf parity of the application | `shared/src/jvmTest/kotlin/com/singularity/todo/core/sync/SyncBinaryWirePullTest.kt` and `SyncBinaryWirePushTest.kt`, and `shared/src/commonTest/kotlin/com/singularity/todo/core/sync/binary/ProtobufSyncApiClientTest.kt` and `SyncProtoMapperTest.kt` of the source application |
