@@ -10,11 +10,6 @@
   "engines": {
     "node": ">=26.13.0"
   },
-  "commitlint": {
-    "extends": [
-      "@commitlint/config-conventional"
-    ]
-  },
   "scripts": {
     "release": "semantic-release",
     "release:dry-run": "semantic-release --dry-run --no-ci",

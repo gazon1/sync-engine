@@ -166,7 +166,7 @@ async function main() {
             "release:dry-run": "semantic-release --dry-run --no-ci",
             "lint:commits": "commitlint --from origin/main --to HEAD",
         });
-        assert.deepEqual(pkg.commitlint.extends, ["@commitlint/config-conventional"]);
+        assert.equal(pkg.commitlint, undefined, "the commitlint config lives in commitlint.config.js");
         assert.deepEqual(pkg.devDependencies, {
             "@commitlint/cli": "21.3.0",
             "@commitlint/config-conventional": "21.3.0",
@@ -187,6 +187,42 @@ async function main() {
         }
         assert.match(read("mise.toml"), /^\s*node\s*=\s*"26\.15\.0"\s*$/m);
         assert.match(read("CONTRIBUTING.md"), /Conventional Commits/);
+    });
+
+    await test("the commitlint policy accepts the messages of this repository", () => {
+        const config = require(path.join(ROOT, "commitlint.config.js"));
+        assert.deepEqual(config.extends, ["@commitlint/config-conventional"]);
+        assert.deepEqual(config.rules["type-enum"][2], [
+            "build",
+            "chore",
+            "ci",
+            "docs",
+            "feat",
+            "fix",
+            "perf",
+            "refactor",
+            "revert",
+            "spec",
+            "style",
+            "test",
+        ]);
+        const ignored = (message) => config.ignores.some((rule) => rule(message));
+        assert.equal(ignored("."), true, "a placeholder message is ignored");
+        assert.equal(ignored(","), true, "a placeholder message is ignored");
+        assert.equal(ignored("Merge branch 'main' into 4-5"), true, "a merge commit is ignored");
+        assert.equal(ignored("feat(sync-engine): push a patch"), false, "a real message is checked");
+        assert.equal(ignored(""), false, "an empty message is checked");
+
+        const lint = (message) =>
+            runProcess(path.join(ROOT, "node_modules/.bin/commitlint"), [], {
+                cwd: ROOT,
+                input: `${message}\n`,
+                encoding: "utf8",
+            });
+        assert.equal(lint("feat(sync-engine): push a patch").status, 0, "a conventional message passes");
+        assert.equal(lint("spec(sync-contract): close an API edge case").status, 0, "the spec type passes");
+        assert.notEqual(lint("push a patch").status, 0, "a message without a type fails");
+        assert.notEqual(lint("").status, 0, "an empty message fails");
     });
 
     await test("no competing manual release mechanism exists", () => {

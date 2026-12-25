@@ -48,7 +48,9 @@ called workflow owns all three.
 The release policy is tested like any other behaviour of this repository:
 
 * `commitlint` checks the commit messages of the push (and the pull request title) against the
-  Conventional Commits rules that `semantic-release` uses to calculate a version;
+  Conventional Commits rules that `semantic-release` uses to calculate a version; the
+  configuration is `commitlint.config.js`, which ignores the merge commits and the placeholder
+  messages of the branch automation, because those carry no Conventional Commits type;
 * `scripts/test-release-policy.sh` runs `scripts/tests/test-release-policy.cjs`, which asserts the
   release rules, the version synchronization, the changelog decision, the guarded workflow, the
   release state machine and an end-to-end `semantic-release` run against a temporary local Git

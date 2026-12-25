@@ -48,7 +48,7 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 | `feat:` | minor |
 | `fix:` / `perf:` | patch |
 | `feat!:` or a `BREAKING CHANGE:` footer | major |
-| `docs:`, `chore:`, `ci:`, `revert:` | no release |
+| `docs:`, `chore:`, `ci:`, `spec:`, `revert:` | no release |
 
 The commit messages and the pull request title are checked by `commitlint` in CI. The full
 release policy, the baseline-tag migration and the recovery path are documented in
