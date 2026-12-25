@@ -15,6 +15,7 @@ import io
 import json
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,16 @@ def uses_of(document: dict) -> list[str]:
 
 def action_base(value: str) -> str:
     return value.partition("@")[0]
+
+
+def ci_recipes() -> dict[str, list[str]]:
+    """The recipes of the CI module: the name and the recipes it depends on."""
+    recipes: dict[str, list[str]] = {}
+    for line in (ROOT / ".just" / "ci" / "mod.just").read_text().splitlines():
+        match = re.match(r"^([a-z][a-z0-9-]*):(?:\s+(.*))?$", line)
+        if match:
+            recipes[match.group(1)] = match.group(2).split() if match.group(2) else []
+    return recipes
 
 
 class GeneratedFileSetTest(unittest.TestCase):
@@ -571,6 +582,66 @@ class DependencySubmissionContractTest(unittest.TestCase):
         run = "\n".join(commands(document, "submit-dependencies"))
         self.assertNotIn("jvmTest", run)
         self.assertNotIn("connectedAndroidTest", run)
+
+
+class LocalRecipeContractTest(unittest.TestCase):
+    """The local recipes mirror the lanes of the CI.
+
+    The `justfile` and the modules under `.just/` are the entry point of every
+    local verification. A recipe that drifts from the lane it mirrors answers a
+    question the pull request does not ask, so the mirror is asserted here: a
+    lane of the workflow without a recipe is a lane nobody can run locally, and
+    a recipe without a lane is a command that answers a question nobody asked.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ci = workflow("build.yml")
+        # The gate aggregates the lanes and the release job publishes; neither of
+        # them is a lane of its own.
+        cls.lanes = set(cls.ci["jobs"]) - {"ci-gate", "release"}
+
+    def test_every_lane_of_the_workflow_has_a_recipe(self) -> None:
+        recipes = ci_recipes()
+        for lane in self.lanes:
+            self.assertIn(lane, recipes, f"the lane '{lane}' has no local recipe")
+        self.assertEqual(
+            self.lanes,
+            set(recipes) - {"gate"},
+            "a recipe exists that mirrors no lane of the workflow",
+        )
+
+    def test_the_gate_runs_every_lane(self) -> None:
+        recipes = ci_recipes()
+        self.assertIn("gate", recipes)
+        self.assertEqual(self.lanes, set(recipes["gate"]))
+
+    def test_the_repository_has_a_justfile_and_no_makefile(self) -> None:
+        self.assertTrue((ROOT / "justfile").is_file())
+        self.assertFalse((ROOT / "Makefile").exists())
+
+    def test_every_declared_module_exists(self) -> None:
+        justfile = (ROOT / "justfile").read_text()
+        modules = re.findall(r"^mod (\S+) '([^']+)'$", justfile, re.MULTILINE)
+        self.assertTrue(modules)
+        for _, path in modules:
+            self.assertTrue(
+                (ROOT / path / "mod.just").is_file(),
+                f"the module '{path}' has no mod.just",
+            )
+
+    @unittest.skipUnless(shutil.which("just"), "just is not installed")
+    def test_the_justfile_parses_and_lists_the_recipes(self) -> None:
+        result = subprocess.run(
+            ["just", "--list", "ci"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        for lane in self.lanes:
+            self.assertIn(lane, result.stdout)
 
 
 if __name__ == "__main__":

@@ -25,10 +25,10 @@ The workflows under `.github/workflows/` are generated. Their editable source is
 ## Commands
 
 ```bash
-make workflows        # regenerate .github/workflows/*
-make workflows-check  # fail if committed YAML differs from its sources
-make workflows-test   # run the Pkl policy tests
-make scripts-test     # run workflow contract tests and helper tests
+just workflows        # regenerate .github/workflows/*
+just workflows-check  # fail if committed YAML differs from its sources
+just workflows-test   # run the Pkl policy tests
+just scripts::test    # run workflow contract tests and helper tests
 ```
 
 `python3 scripts/pkl-workflows.py generate` evaluates into a temporary directory, validates the
@@ -47,10 +47,10 @@ its commit and updates the lock.
 
 | Check | Command |
 | --- | --- |
-| Generated YAML is current | `make workflows-check` |
-| Pkl policy tests | `make workflows-test` |
-| Workflow contracts and parity | `make scripts-test` |
-| Action pins are locked commits | `python3 scripts/check-action-pins.py` |
+| Generated YAML is current | `just workflows-check` |
+| Pkl policy tests | `just workflows-test` |
+| Workflow contracts and parity | `just scripts::test` |
+| Action pins are locked commits | `just scripts::action-pins` |
 | Valid GitHub Actions and shell | `actionlint -shellcheck="$(command -v shellcheck)" .github/workflows/*.yml` |
 | Valid YAML structure | `yamllint -c .yamllint.yml .github/workflows/*.yml` |
 
@@ -61,7 +61,7 @@ packages are updated by hand because Renovate does not read `.github/PklProject`
 
 1. Change the version in `.github/PklProject`.
 2. Run `cd .github && pkl project resolve`.
-3. Run `make workflows` and then `make workflows-test` and `make scripts-test`.
+3. Run `just workflows` and then `just workflows-test` and `just scripts::test`.
 4. Commit the pin, `.github/PklProject.deps.json` and regenerated YAML together.
 
 Renovate owns `.github/pkl/actions.lock.yml` for action updates and ignores generated workflows.

@@ -65,7 +65,7 @@ function renderUses(uses: Any): Any =
   else
     let (entry = entries[uses])
       if (entry == null)
-        throw("Action '\(uses)' is not in the lock file. Run 'make actions-lock' to add it.")
+        throw("Action '\(uses)' is not in the lock file. Run 'just actions-lock' to add it.")
       else
         new RenderDirective {
           text = " \(entry.base)@\(entry.sha) # \(entry.version)"

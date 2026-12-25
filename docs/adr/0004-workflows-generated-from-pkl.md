@@ -16,8 +16,8 @@ action's code to change without review.
 - `.github/PklProject` pins the Pantry packages (`com.github.actions`, `pkl.pipe`) exactly and
   `.github/PklProject.deps.json` records the resolved checksums.
 - `mise.toml` pins the Pkl CLI; `scripts/pkl-workflows.py` refuses to run on another version and
-  provides `generate`, `check` and `test` modes. `make workflows` regenerates deterministically;
-  `make workflows-check` fails when committed YAML differs from its source.
+  provides `generate`, `check` and `test` modes. `just workflows` regenerates deterministically;
+  `just workflows-check` fails when committed YAML differs from its source.
 - `.github/pkl/actions.lock.yml` is the registry of third-party actions, mapping each action base
   to an immutable full commit SHA and a readable release tag. The Pkl renderer writes references as
   `owner/repo@<sha> # <version>`. `scripts/check-action-pins.py` rejects any unpinned or unlocked
@@ -34,7 +34,7 @@ For a Pantry package update (Renovate cannot read `.github/PklProject`):
 
 1. Change the exact version in `.github/PklProject`.
 2. Run `cd .github && pkl project resolve` to rewrite `.github/PklProject.deps.json`.
-3. Run `make workflows`, then `make workflows-test`, `make scripts-test`, `actionlint` and `yamllint`.
+3. Run `just workflows`, then `just workflows-test`, `just scripts::test`, `actionlint` and `yamllint`.
 4. Commit the pin, dependency lock and regenerated YAML together. Revert that commit to roll back.
 
 ## Consequences

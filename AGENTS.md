@@ -26,5 +26,5 @@
 - Follow Kotlin coding conventions and `.editorconfig`. ktlint CLI owns formatting; Detekt owns semantic analysis.
 - Prefer `kotlin.test` and deterministic fakes; avoid wall-clock sleeps in concurrency tests.
 - Add tests with every behavior change.
-- Run `make check` (or `./gradlew build check`, `./gradlew detektAll`, `python3 scripts/ktlint-lint.py --require`, the workflow checks `python3 scripts/pkl-workflows.py check`, `python3 scripts/pkl-workflows.py test`, `python3 scripts/check-action-pins.py`, and the release policy `scripts/test-release-policy.sh`) when possible and report checks not run.
+- Run `just check` (or `./gradlew build check`, `./gradlew detektAll`, `python3 scripts/ktlint-lint.py --require`, the workflow checks `python3 scripts/pkl-workflows.py check`, `python3 scripts/pkl-workflows.py test`, `python3 scripts/check-action-pins.py`, and the release policy `scripts/test-release-policy.sh`) when possible and report checks not run.
 - Do not commit or push changes automatically.

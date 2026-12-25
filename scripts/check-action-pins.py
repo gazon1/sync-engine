@@ -164,7 +164,7 @@ def main() -> int:
             print(f"  - {failure}", file=sys.stderr)
         print(
             "Pin the action with 'python3 scripts/update-actions-lock.py <owner>/<repository>@<version>' "
-            "and regenerate with 'make workflows'.",
+            "and regenerate with 'just workflows'.",
             file=sys.stderr,
         )
         return 1

@@ -131,7 +131,7 @@ def main(argv: list[str]) -> int:
 
     LOCK_FILE.write_text(updated, encoding="utf-8")
     print(f"{base}@{version} -> {sha}")
-    print("Run 'make workflows' to regenerate the workflows that use it.")
+    print("Run 'just workflows' to regenerate the workflows that use it.")
     return 0
 
 

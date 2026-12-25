@@ -5,7 +5,7 @@
 # formatting wrapper or duplicated formatting rule. MaxLineLength is therefore
 # disabled; ktlint enforces max_line_length = 100 from .editorconfig.
 #
-# Run with: ./gradlew detektAll (or make detekt). No baseline is used.
+# Run with: ./gradlew detektAll (or just tests::detekt). No baseline is used.
 
 config:
   validation: true

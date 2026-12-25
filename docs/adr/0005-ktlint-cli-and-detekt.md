@@ -30,7 +30,7 @@ left two overlapping formatting paths and a Detekt task that analyzed no sources
   `expected*` to state that the catch is intentional; the cleanup path in `PushPhase` no longer
   throws from `finally`.
 - Stable entry points: `./gradlew ktlintCheck`, `./gradlew ktlintFormat`, `./gradlew detektAll`
-  (and `make ktlint-check`, `make ktlint-format`, `make detekt`).
+  (and `just tests::ktlint-check`, `just tests::ktlint-format`, `just tests::detekt`).
 - CI runs the quality checks in one `static-checks` lane; test and build lanes do not repeat them.
 
 ## Consequences

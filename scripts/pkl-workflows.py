@@ -203,7 +203,7 @@ def check(generated: Path) -> int:
         print("error: the committed workflows are not what the sources produce:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
-        print("Run 'make workflows' and commit the result.", file=sys.stderr)
+        print("Run 'just workflows' and commit the result.", file=sys.stderr)
         return 1
 
     print(f"{len(expected)} workflows are up to date.")

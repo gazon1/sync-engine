@@ -62,13 +62,23 @@ committed `package-lock.json` with `npm ci`.
 ## Local reproduction
 
 ```bash
-make check                                          # the local equivalent of the CI lanes
+just check                                          # the local equivalent of the CI lanes
+just ci::contract-tests                             # the contract-tests lane
+just ci::engine-tests                               # the engine-tests lane
+just ci::jvm-build                                  # the jvm-build lane
+just ci::android-compile                            # the android-compile lane
+just ci::static-checks                              # the static-checks lane
+just ci::release-policy                             # the release-policy lane
 ./gradlew build check                               # the build and test lanes
 ./gradlew detektAll                                 # the Detekt part of the static lane
 python3 scripts/ktlint-lint.py --require            # the ktlint part of the static lane
 python3 scripts/pkl-workflows.py check              # the workflow parity part of the static lane
-npm ci && scripts/test-release-policy.sh            # the release-policy job
+just scripts::release-policy                    # the release-policy job
 ```
+
+Every lane of the pull request has a recipe of its own, and the recipe names the job it
+mirrors: `just ci::static-checks` answers the question the `static-checks` job answers. The
+recipes live in the `justfile` and in the modules under `.just/`; `just --list` shows them all.
 
 The policy test needs `git` and a writable temporary directory; it creates a temporary
 repository with a local `file://` remote and removes it afterwards.

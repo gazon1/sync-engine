@@ -15,6 +15,7 @@ Use JDK 21, the checked-in Gradle Wrapper, and the pinned CLI tools from `mise.t
 
 ```bash
 mise install
+just --list
 ./gradlew build
 ./gradlew check
 ./gradlew detektAll
@@ -22,13 +23,15 @@ python3 scripts/ktlint-lint.py --require
 ```
 
 Apply formatting with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
-Run `make check` for the full local verification set, including workflow parity and contract tests.
-When changing GitHub Actions, edit the Pkl source under `.github/pkl/workflows/` and run `make workflows`,
-`make workflows-check` and `make workflows-test`.
+The recipes of the repository live in the `justfile` and in the modules under `.just/`; `just --list`
+shows them all. Run `just check` for the full local verification set, including workflow parity and
+contract tests.
+When changing GitHub Actions, edit the Pkl source under `.github/pkl/workflows/` and run `just workflows`,
+`just workflows-check` and `just workflows-test`.
 
 The release automation has its own policy test: `scripts/test-release-policy.sh` (after `npm ci`)
 asserts the release rules, the version synchronization and the guarded release workflow. It is part
-of `make check` and of the `release-policy` lane of the CI.
+of `just check` and of the `release-policy` lane of the CI.
 
 ## Pull requests
 

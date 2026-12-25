@@ -3,7 +3,7 @@
 # This file is the single source of truth for the commit every third-party
 # action is pinned to and the release tag that commit belongs to. Generated
 # workflows are a projection of this file: Renovate updates entries here and
-# `make workflows` regenerates the YAML.
+# `just workflows` regenerates the YAML.
 name: __actions_lock__
 
 on:

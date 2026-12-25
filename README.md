@@ -41,6 +41,7 @@ The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
 
 ```bash
 mise install
+just --list
 ./gradlew build
 ./gradlew check
 ./gradlew detektAll
@@ -51,9 +52,10 @@ python3 scripts/ktlint-lint.py --require
 Coverage is aggregated only for the production modules (`:sync-contract` and `:sync-engine`).
 
 Format Kotlin and Gradle Kotlin DSL with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
-Run `make check` to run the local equivalent of the CI verification lanes.
+The recipes of the repository live in the `justfile` and in the modules under `.just/`; `just --list`
+shows them all. Run `just check` to run the local equivalent of the CI verification lanes.
 
-GitHub Actions workflows are generated from Pkl sources under `.github/pkl/`; edit the source and run `make workflows`.
+GitHub Actions workflows are generated from Pkl sources under `.github/pkl/`; edit the source and run `just workflows`.
 See [workflow sources](docs/architecture/workflow-sources.md).
 
 ## Supported targets
