@@ -129,6 +129,22 @@ def report_difference(name: str, expected: str, actual: str) -> str:
 
 
 def publish(generated: Path) -> list[str]:
+    """Publish the generated workflows into the workflows directory.
+
+    The publication prepares the files first and replaces them afterwards. A
+    failure restores the state the working directory was in before, and the
+    files the publication created are removed again.
+
+    Two limits of the mechanism belong to its contract:
+
+    * The restoration is not a transaction. The files are restored one after
+      another, and a restoration that fails leaves the working directory
+      partially changed. The problems are reported instead of being hidden, but
+      nothing repairs them.
+    * The publication replaces the files one after another as well, so the
+      working directory is briefly incomplete. The rollback removes that
+      incompleteness, it does not prevent it.
+    """
     expected = generated_files(generated)
     WORKFLOWS_DIR.mkdir(parents=True, exist_ok=True)
     declared = set(expected)
@@ -185,7 +201,7 @@ def publish(generated: Path) -> list[str]:
             os.replace(temporary, destination)
             written.append(destination.name)
     except BaseException as error:
-        problems = rollback(staged, originals, created)
+        problems = _rollback(staged, originals, created)
         if isinstance(error, (KeyboardInterrupt, SystemExit)):
             # An interruption is not a failure of the publication: it is reported
             # as it is, but a rollback that did not restore the original state is
@@ -202,7 +218,7 @@ def publish(generated: Path) -> list[str]:
     return written
 
 
-def rollback(
+def _rollback(
     staged: list[tuple[Path, Path]],
     originals: dict[Path, tuple[bytes, int]],
     created: list[Path],
@@ -213,9 +229,10 @@ def rollback(
     removed again and the files that existed before are restored with their
     original content and their original mode.
 
-    The problems of the rollback itself are returned instead of raised: a caller
-    that reports a successful rollback while the working directory still differs
-    from the original state is worse than a failure.
+    The helper is internal to the publication. It returns the problems of the
+    restoration instead of raising them: every operation that failed is
+    reported, and a caller that reports a successful rollback while the working
+    directory still differs from the original state is worse than a failure.
     """
     problems: list[str] = []
 
@@ -244,8 +261,10 @@ def rollback(
             os.replace(temporary, path)
         except OSError as error:
             problems.append(f"{path.name}: {error}")
-            with contextlib.suppress(OSError):
+            try:
                 os.unlink(temporary)
+            except OSError as cleanup:
+                problems.append(f"{temporary.name}: {cleanup}")
 
     return problems
 

@@ -457,6 +457,30 @@ class PublishRollbackTest(unittest.TestCase):
             os.fstat(handles[0])
         self.assertEqual({}, self.tree(), "the failed preparation left a file behind")
 
+    def test_the_failed_rollback_reports_every_failed_restoration(self) -> None:
+        self.committed("a.yml", body="old:\n")
+        self.committed("b.yml", body="old:\n")
+        self.source("a.yml", body="new:\n")
+        self.source("b.yml", body="new:\n")
+        real = os.replace
+        publication = OSError("the injected failure of the publication")
+
+        def replace(source, destination) -> None:
+            if str(destination).endswith(("a.yml", "b.yml")):
+                raise publication
+            real(source, destination)
+
+        with mock.patch.object(os, "replace", side_effect=replace):
+            with self.assertRaises(self.generator.GeneratorError) as failure:
+                self.generator.publish(self.generated)
+
+        message = str(failure.exception)
+        self.assertIn("did not restore the original state", message)
+        self.assertIn("a.yml", message)
+        self.assertIn("b.yml", message)
+        self.assertIs(publication, failure.exception.__cause__)
+        self.assertEqual({"a.yml", "b.yml"}, {path.name for path in self.workflows.iterdir()})
+
     def test_a_successful_publication_creates_the_expected_workflows(self) -> None:
         stale = self.committed("stale.yml", body="stale:\n")
         self.committed("a.yml", body="old:\n")
