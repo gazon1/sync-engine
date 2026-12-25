@@ -186,6 +186,49 @@ jobs {
     }
   }
 
+  // The independent-consumer proof. The two production artifacts are published into a
+  // temporary staging repository and are then resolved by a separate Gradle build
+  // outside the root project: the consumer implements its own ports and runs one
+  // deterministic end-to-end scenario. Nothing of this repository is on the
+  // consumer's classpath.
+  ["consumer"] {
+    name = "Independent consumer"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 25
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      Policy.setupAndroidSdk()
+      new {
+        name = "Resolve the published artifacts from an isolated consumer"
+        run = "scripts/test-local-consumer.sh"
+      }
+    }
+  }
+
+  // The shape of the public API and the API documentation. The binary API baseline
+  // is the review artifact of an intentional API change; the documentation is
+  // generated from the KDoc of the public declarations.
+  ["api-and-docs"] {
+    name = "Public API and documentation"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 25
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      new {
+        name = "Verify the public API baseline"
+        run = "./gradlew checkKotlinAbi --console=plain"
+      }
+      new {
+        name = "Generate the API documentation"
+        run = "./gradlew :docs:dokkaGeneratePublicationHtml --console=plain"
+      }
+    }
+  }
+
   // Release automation policy. semantic-release is the single authoritative version
   // calculator: its commit-analysis rules, the version-sync plugin, the notes limit, the
   // changelog decision and the guarded release workflow are asserted here instead of
@@ -237,6 +280,8 @@ jobs {
       "jvm-build"
       "android-compile"
       "static-checks"
+      "consumer"
+      "api-and-docs"
       "release-policy"
     }
     env {
@@ -245,6 +290,8 @@ jobs {
       ["JVM_BUILD"] = "${{ needs.jvm-build.result }}"
       ["ANDROID_COMPILE"] = "${{ needs.android-compile.result }}"
       ["STATIC_CHECKS"] = "${{ needs.static-checks.result }}"
+      ["CONSUMER"] = "${{ needs.consumer.result }}"
+      ["API_AND_DOCS"] = "${{ needs.api-and-docs.result }}"
       ["RELEASE_POLICY"] = "${{ needs.release-policy.result }}"
     }
     steps {
@@ -260,6 +307,8 @@ jobs {
             "jvm-build:${JVM_BUILD}" \
             "android-compile:${ANDROID_COMPILE}" \
             "static-checks:${STATIC_CHECKS}" \
+            "consumer:${CONSUMER}" \
+            "api-and-docs:${API_AND_DOCS}" \
             "release-policy:${RELEASE_POLICY}"; do
             name="${pair%%:*}"
             result="${pair#*:}"

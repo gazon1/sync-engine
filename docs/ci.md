@@ -30,6 +30,8 @@ The CI workflow contains these jobs:
 | `jvm-build` | JVM build | builds the JVM artifacts and the examples |
 | `android-compile` | Android compilation | compiles the Android targets of both production modules |
 | `static-checks` | Static checks | ktlint, Detekt, the workflow parity checks, the action pins, actionlint and yamllint |
+| `consumer` | Independent consumer | publishes the two production artifacts into a staging repository and resolves them from an isolated consumer build outside the root project |
+| `api-and-docs` | Public API and documentation | verifies the binary API baseline and generates the API documentation from the KDoc |
 | `release-policy` | Release automation policy | `commitlint` over the commits and the pull request title, and `scripts/test-release-policy.sh` |
 | `ci-gate` | **CI gate** | aggregate status check: succeeds only when every required lane succeeded |
 | `release` | Semantic release | publishes a release, only on a push to `main` after the CI gate succeeded |
@@ -68,6 +70,8 @@ just ci::engine-tests                               # the engine-tests lane
 just ci::jvm-build                                  # the jvm-build lane
 just ci::android-compile                            # the android-compile lane
 just ci::static-checks                              # the static-checks lane
+just ci::consumer                                   # the consumer lane
+just ci::api-and-docs                               # the api-and-docs lane
 just ci::release-policy                             # the release-policy lane
 ./gradlew build check                               # the build and test lanes
 ./gradlew detektAll                                 # the Detekt part of the static lane

@@ -22,7 +22,31 @@ import org.gradle.api.publish.maven.MavenPublication
 group = providers.gradleProperty("group").getOrElse("io.github.gazon1.syncengine")
 version = providers.gradleProperty("version").getOrElse("0.1.0-SNAPSHOT")
 
+// A local staging repository inside the repository's own build directory. It exists for
+// the independent-consumer proof of issue #9: the two production artifacts are published
+// here as ordinary Maven artifacts (POM + Gradle module metadata + jars/AARs) and are then
+// resolved by a *separate* Gradle build that has no project dependency on this repository.
+// It is never a release channel: nothing is uploaded anywhere, and the coordinates of the
+// staging artifacts are the local coordinates of this repository, not the JitPack ones.
 extensions.configure<PublishingExtension> {
+    repositories {
+        maven {
+            name = "localStaging"
+            // The staging repository is a plain directory. Its path can be overridden with the
+            // localStagingRepo property, so a proof run can publish into a temporary directory
+            // instead of the build directory.
+            val staging = providers.gradleProperty("localStagingRepo").orNull
+            url =
+                uri(
+                    staging
+                        ?: rootProject.layout.buildDirectory
+                            .dir("local-maven")
+                            .get()
+                            .asFile
+                            .absolutePath,
+                )
+        }
+    }
     publications.withType<MavenPublication>().configureEach {
         pom {
             name.set("Sync Engine ${project.name}")

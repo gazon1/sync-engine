@@ -63,6 +63,23 @@ tasks.register("detektAll") {
     )
 }
 
+// Publishes the two production artifacts into the local staging repository of
+// `gradle/library-publication.gradle.kts` (build/local-maven). The independent consumer
+// build of samples/local-consumer resolves the artifacts from that repository, so this task
+// is the producer side of the independent-consumer proof of issue #9. Nothing is uploaded
+// anywhere: the staging repository is a plain directory inside the build output.
+tasks.register("publishToLocalStaging") {
+    group = "publishing"
+    description =
+        "Publishes :sync-contract and :sync-engine into the local staging Maven repository " +
+        "so the isolated consumer build can resolve them as artifacts."
+    dependsOn(
+        listOf(":sync-contract", ":sync-engine").map { path ->
+            project(path).tasks.named("publishAllPublicationsToLocalStagingRepository")
+        },
+    )
+}
+
 kover {
     reports {
         total {
