@@ -12,9 +12,9 @@ import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
-import io.github.gazon1.syncengine.contract.SyncPatch
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncScopedPatch
 import io.github.gazon1.syncengine.contract.SyncShadowRecord
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
@@ -46,6 +46,8 @@ internal class InMemoryStorage : SyncStorage {
     val releaseCalls = mutableListOf<Pair<SyncScope, Set<String>>>()
     val releaseScopes = mutableListOf<Map<String, SyncScope>>()
     val shelveCalls = mutableListOf<SyncDeadLetterRecord>()
+    val shelveScopes = mutableListOf<SyncScope>()
+    val shelveLeases = mutableListOf<SyncScopeLease>()
     val guardedSkips = mutableListOf<String>()
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
@@ -233,7 +235,9 @@ internal class InMemoryStorage : SyncStorage {
                         shadows[key] =
                             shadow.copy(
                                 confirmedVersion = outcome.serverVersion ?: shadow.confirmedVersion,
+                                confirmedFields = shadow.inFlightFields ?: shadow.confirmedFields,
                                 inFlightPatchId = null,
+                                inFlightFields = null,
                             )
                     }
                     outbox.remove(patchId)
@@ -249,7 +253,11 @@ internal class InMemoryStorage : SyncStorage {
                                 record.patch.documentType,
                                 record.patch.documentId,
                             )
-                        shadows[key] = shadow.copy(inFlightPatchId = null)
+                        shadows[key] =
+                            shadow.copy(
+                                inFlightPatchId = null,
+                                inFlightFields = null,
+                            )
                     }
                     outbox.remove(patchId)
                     claimed.remove(patchId)
@@ -321,6 +329,8 @@ internal class InMemoryStorage : SyncStorage {
                 // identifier space from outbound patch ids. Never touch outbound
                 // outbox rows, shadows or claims here.
                 shelveCalls += record
+                shelveScopes += scope
+                shelveLeases += lease
                 deadLetters += record
                 return true
             }
@@ -343,6 +353,8 @@ internal class InMemoryStorage : SyncStorage {
                 if (shadow.inFlightPatchId != record.operationId) return false
 
                 shelveCalls += record
+                shelveScopes += scope
+                shelveLeases += lease
                 deadLetters += record
                 outbox.remove(record.operationId)
                 shadows[key] = shadow.copy(inFlightPatchId = null)
@@ -366,8 +378,9 @@ internal class InMemoryTransport : SyncTransport {
     var pushResult: PushBatchResult? = null
     var pushException: Throwable? = null
     var pushGate: CompletableDeferred<Unit>? = null
-    var pushHandler: (suspend (List<SyncPatch>) -> PushBatchResult)? = null
-    val pushCalls = mutableListOf<List<SyncPatch>>()
+    var pushHandler: (suspend (List<SyncScopedPatch>) -> PushBatchResult)? = null
+    val pushScopes = mutableListOf<SyncScope>()
+    val pushCalls = mutableListOf<List<SyncScopedPatch>>()
     val pushLeases = mutableListOf<SyncScopeLease>()
 
     var pullException: Throwable? = null
@@ -378,9 +391,11 @@ internal class InMemoryTransport : SyncTransport {
     var liveLease: SyncScopeLease? = null
 
     override suspend fun push(
-        patches: List<SyncPatch>,
+        scope: SyncScope,
+        patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): PushBatchResult {
+        pushScopes += scope
         pushCalls += patches
         pushLeases += lease
         liveLease?.let {

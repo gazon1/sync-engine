@@ -161,6 +161,11 @@ public class PullPhase(
                                 kind = DeadLetterKind.UNREADABLE_INBOUND,
                                 reasonCode = unsafe.reasonCode,
                                 createdAtEpochMillis = wallClock.nowEpochMillis(),
+                                documentType = stop.event.documentType,
+                                documentId = stop.event.documentId,
+                                attempts = 1,
+                                payload = stop.event.payload,
+                                documentVersion = stop.event.version,
                             ),
                             lease,
                         )

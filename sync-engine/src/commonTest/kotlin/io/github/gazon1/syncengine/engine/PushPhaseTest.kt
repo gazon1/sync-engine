@@ -6,6 +6,7 @@ import io.github.gazon1.syncengine.contract.PushOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -119,7 +120,7 @@ class PushPhaseTest {
 
             assertEquals(
                 listOf(listOf("P1")),
-                transport.pushCalls.map { it.map { p -> p.patchId } },
+                transport.pushCalls.map { it.map { p -> p.patch.patchId } },
             )
             val outcome =
                 storage.settleCalls
@@ -151,6 +152,9 @@ class PushPhaseTest {
             val dead = storage.deadLetters.single()
             assertEquals("P4", dead.operationId)
             assertEquals(DeadLetterKind.RETRY_BUDGET_EXHAUSTED, dead.kind)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-1", dead.documentId)
+            assertEquals(3, dead.attempts)
             assertTrue("P4" !in storage.outbox)
         }
 
@@ -173,7 +177,73 @@ class PushPhaseTest {
             assertEquals("P5", dead.operationId)
             assertEquals(DeadLetterKind.TERMINAL_OUTBOUND_REJECTION, dead.kind)
             assertEquals("too_old", dead.reasonCode)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-1", dead.documentId)
+            assertEquals(1, dead.attempts)
             assertTrue("P5" !in storage.outbox)
+        }
+
+    @Test
+    fun transportReceivesEachPatchWithItsOriginatingScope() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            storage.seedOutbox(
+                outboxRecord("P-account", scope = testAccountScope, documentId = "doc-account"),
+            )
+            storage.seedShadow(
+                shadowRecord(
+                    scope = testAccountScope,
+                    documentId = "doc-account",
+                    inFlightPatchId = "P-account",
+                ),
+            )
+            transport.pushHandler = {
+                PushBatchResult(listOf(PushOutcome.Accepted("P-account", 1L)))
+            }
+
+            phase(storage, transport).run(testAccountScope)
+
+            val sent = transport.pushCalls.single().single()
+            assertEquals("P-account", sent.patch.patchId)
+            assertEquals(testAccountScope, sent.scope)
+            assertEquals("", sent.scope.profileId)
+            assertEquals(testAccountScope, transport.pushScopes.single())
+        }
+
+    @Test
+    fun acceptedOutcomePromotesInFlightFieldsToConfirmedShadow() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            storage.seedOutbox(outboxRecord("P1", documentId = "doc-1"))
+            storage.seedShadow(
+                shadowRecord(
+                    documentId = "doc-1",
+                    inFlightPatchId = "P1",
+                    confirmedFields = mapOf("title" to SyncValue.Text("confirmed")),
+                    inFlightFields =
+                        mapOf(
+                            "title" to SyncValue.Text("pending"),
+                            "done" to SyncValue.BooleanValue(true),
+                        ),
+                ),
+            )
+            transport.pushResult = PushBatchResult(listOf(PushOutcome.Accepted("P1", 7L)))
+
+            phase(storage, transport).run(testScope)
+
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals(
+                mapOf(
+                    "title" to SyncValue.Text("pending"),
+                    "done" to SyncValue.BooleanValue(true),
+                ),
+                shadow.confirmedFields,
+            )
+            assertEquals(7L, shadow.confirmedVersion)
+            assertEquals(null, shadow.inFlightPatchId)
+            assertEquals(null, shadow.inFlightFields)
         }
 
     @Test
@@ -323,13 +393,25 @@ class PushPhaseTest {
         runTest {
             val storage = InMemoryStorage()
             val transport = InMemoryTransport()
-            seedPending(storage, "P1", docId = "doc-1")
+            storage.seedOutbox(outboxRecord("P1", documentId = "doc-1"))
+            storage.seedShadow(
+                shadowRecord(
+                    documentId = "doc-1",
+                    inFlightPatchId = "P1",
+                    confirmedFields = mapOf("title" to SyncValue.Text("confirmed")),
+                    inFlightFields = mapOf("title" to SyncValue.Text("old-pending")),
+                ),
+            )
 
             transport.pushHandler = {
                 // A newer local mutation P2 supersedes P1 while the request is in flight.
                 val key = storage.shadowKey(testScope, "Task", "doc-1")
                 val current = storage.shadows[key]!!
-                storage.shadows[key] = current.copy(inFlightPatchId = "P2")
+                storage.shadows[key] =
+                    current.copy(
+                        inFlightPatchId = "P2",
+                        inFlightFields = mapOf("title" to SyncValue.Text("new-pending")),
+                    )
                 PushBatchResult(listOf(PushOutcome.Accepted("P1", 99L)))
             }
 
@@ -339,6 +421,8 @@ class PushPhaseTest {
             assertTrue("P1" in storage.guardedSkips)
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
             assertEquals("P2", shadow.inFlightPatchId)
+            assertEquals(mapOf("title" to SyncValue.Text("new-pending")), shadow.inFlightFields)
+            assertEquals(mapOf("title" to SyncValue.Text("confirmed")), shadow.confirmedFields)
             assertEquals(1L, shadow.confirmedVersion)
         }
 
@@ -359,7 +443,7 @@ class PushPhaseTest {
                 listOf(listOf("P1")),
                 transport.pushCalls.map {
                     it.map { p ->
-                        p.patchId
+                        p.patch.patchId
                     }
                 },
             )
@@ -1242,7 +1326,7 @@ class PushPhaseTest {
             assertEquals(1, transport.pushCalls.size)
             assertEquals(
                 listOf("P1", "A1"),
-                transport.pushCalls.single().map { it.patchId },
+                transport.pushCalls.single().map { it.patch.patchId },
             )
             assertEquals(1, storage.settleCalls.size)
             val expectedScopes = mapOf("P1" to testScope, "A1" to testAccountScope)
@@ -1296,7 +1380,7 @@ class PushPhaseTest {
             assertEquals(2, summary.accepted)
             assertEquals(
                 listOf("P1", "P2"),
-                transport.pushCalls.single().map { it.patchId },
+                transport.pushCalls.single().map { it.patch.patchId },
             )
             assertTrue("A1" in storage.outbox)
             assertTrue("A1" !in storage.claimed)
@@ -1339,7 +1423,7 @@ class PushPhaseTest {
             assertEquals(2, summary.accepted)
             assertEquals(
                 listOf("P1", "A1"),
-                transport.pushCalls.single().map { it.patchId },
+                transport.pushCalls.single().map { it.patch.patchId },
             )
             assertTrue("X1" in storage.outbox)
             assertTrue("P-other-profile" in storage.outbox)
@@ -1458,6 +1542,76 @@ class PushPhaseTest {
             assertEquals(DeadLetterKind.RETRY_BUDGET_EXHAUSTED, dead.kind)
             assertEquals("busy", dead.reasonCode)
             assertTrue("A-exhausted" !in storage.outbox)
+        }
+
+    @Test
+    fun terminalRejectionForAccountScopePatchDeadLettersWithProfileCycleContext() =
+        runTest {
+            val lease = TestLease("inc-terminal")
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease)
+            seedPending(storage, "A-term", scope = testAccountScope, docId = "doc-account")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(PushOutcome.TerminalRejected("A-term", "too_old")),
+                )
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(1, summary.deadLettered)
+            assertTrue(storage.settleCalls.isEmpty())
+            val dead = storage.deadLetters.single()
+            assertEquals(testAccountScope, dead.scope)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-account", dead.documentId)
+            assertEquals("A-term", dead.operationId)
+            assertEquals(1, dead.attempts)
+            assertEquals(testScope, storage.shelveScopes.single())
+            assertEquals(lease, storage.shelveLeases.single())
+            assertTrue("A-term" !in storage.outbox)
+        }
+
+    @Test
+    fun retryBudgetExhaustionForAccountScopePatchDeadLettersWithProfileCycleContext() =
+        runTest {
+            val lease = TestLease("inc-budget")
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease)
+            seedPending(
+                storage,
+                "A-budget",
+                scope = testAccountScope,
+                docId = "doc-account",
+                attempt = 2,
+            )
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(PushOutcome.RetryableFailure("A-budget", "busy")),
+                )
+
+            val summary =
+                phase(
+                    storage,
+                    transport,
+                    cursorStore = store,
+                    maxAttempts = 3,
+                ).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(1, summary.deadLettered)
+            assertTrue(storage.settleCalls.isEmpty())
+            val dead = storage.deadLetters.single()
+            assertEquals(testAccountScope, dead.scope)
+            assertEquals("Task", dead.documentType)
+            assertEquals("doc-account", dead.documentId)
+            assertEquals("A-budget", dead.operationId)
+            assertEquals(3, dead.attempts)
+            assertEquals(testScope, storage.shelveScopes.single())
+            assertEquals(lease, storage.shelveLeases.single())
+            assertTrue("A-budget" !in storage.outbox)
         }
 
     @Test
@@ -1607,7 +1761,7 @@ class PushPhaseTest {
             assertEquals(1, summary.deadLettered)
             assertEquals(
                 listOf("P-ok", "P-unknown", "A-ok", "A-retry", "A-terminal"),
-                transport.pushCalls.single().map { it.patchId },
+                transport.pushCalls.single().map { it.patch.patchId },
             )
             assertEquals(
                 listOf("P-ok", "P-unknown", "A-ok", "A-retry"),

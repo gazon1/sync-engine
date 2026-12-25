@@ -22,21 +22,69 @@ public data class SyncPatch(
     }
 }
 
-/** A remote event applied in server order during pull. */
+/**
+ * One outbound patch paired with the local persistence scope its outbox record
+ * came from. A push batch may contain the active profile scope and the same
+ * owner's account scope, so the transport adapter needs the scope per patch for
+ * routing metadata. The adapter must not serialize [scope]'s owner id as server
+ * authorization identity.
+ */
+@Serializable
+public data class SyncScopedPatch(
+    val scope: SyncScope,
+    val patch: SyncPatch,
+)
+
+/** How a pulled document event changes the local document. */
+@Serializable
+public enum class SyncEventKind {
+    CREATED,
+    UPDATED,
+    DELETED,
+    RESTORED,
+
+    /**
+     * An event whose wire kind this build does not recognize. Adapters pass it
+     * through so the applier can return [ApplyOutcome.Unsupported] and hold the
+     * cursor instead of dropping the event.
+     */
+    UNKNOWN,
+}
+
+/**
+ * A remote event applied in server order during pull.
+ *
+ * [payload] is the post-merge event value carried by the server as a lossless
+ * [SyncValue]: an object represents the document, while a non-object value is
+ * preserved so the consumer adapter can classify an unreadable payload rather
+ * than lose it. [timestamp] is the producer HLC and may be absent on legacy
+ * events. [eventId] is the stable server event identity (the consumer adapter
+ * may encode the log position in it); [version] is the consumer-defined
+ * document version. [protocolVersion] and [profileId] are wire metadata the
+ * engine does not interpret: an empty [profileId] has adapter-defined legacy
+ * semantics and is not the account scope of [SyncScope].
+ */
 @Serializable
 public data class SyncEvent(
     val eventId: String,
     val documentType: String,
     val documentId: String,
     val version: Long,
-    val timestamp: HlcTimestamp,
-    val operations: List<PatchOperation>,
+    val kind: SyncEventKind,
+    val timestamp: HlcTimestamp? = null,
+    val payload: SyncValue? = null,
+    val protocolVersion: Int = 1,
+    val profileId: String = "",
 ) {
     init {
         require(eventId.isNotBlank()) { "eventId must not be blank" }
         require(documentType.isNotBlank()) { "documentType must not be blank" }
         require(documentId.isNotBlank()) { "documentId must not be blank" }
         require(version >= 0) { "version must not be negative" }
+        require(protocolVersion >= 1) { "protocolVersion must be positive: $protocolVersion" }
+        require(profileId.isEmpty() || profileId.isNotBlank()) {
+            "profileId must be blank or non-blank; the empty value is adapter-defined"
+        }
     }
 }
 
