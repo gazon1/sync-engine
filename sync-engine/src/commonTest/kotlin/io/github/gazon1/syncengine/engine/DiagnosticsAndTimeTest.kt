@@ -11,6 +11,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -231,6 +232,74 @@ class DiagnosticsAndTimeTest {
                 }
 
             assertTrue(thrown === primaryFailure)
+        }
+
+    @Test
+    fun anOrdinaryFailureOfTheCycleIsReportedAsAFailedCycle() =
+        runTest {
+            val cycle = cycleWithWork()
+            val primaryFailure = IllegalStateException("settlement failed")
+            cycle.storage.settleException = primaryFailure
+
+            val thrown =
+                kotlin.test.assertFailsWith<IllegalStateException> {
+                    engine(cycle).requestSync()
+                }
+
+            // The original throwable leaves the engine: it is neither wrapped nor replaced.
+            assertTrue(thrown === primaryFailure, "the engine replaced the original failure")
+            val end = cycleEndEvent(cycle)
+            assertEquals(
+                SyncDiagnosticOutcome.FAILED,
+                end.outcome,
+                "the failed cycle was reported as $end",
+            )
+            // The reason code is stable and carries no text of the throwable.
+            assertEquals("cycle-failure", end.reasonCode)
+        }
+
+    @Test
+    fun aSuccessfulCycleIsReportedAsASucceededCycle() =
+        runTest {
+            val cycle = cycleWithWork()
+
+            engine(cycle).requestSync()
+
+            val end = cycleEndEvent(cycle)
+            assertEquals(
+                SyncDiagnosticOutcome.SUCCEEDED,
+                end.outcome,
+                "the successful cycle was reported as $end",
+            )
+        }
+
+    @Test
+    fun aCancelledCycleIsReportedAsACancelledCycle() =
+        runTest {
+            val cycle = cycleWithWork()
+            val cancellation = CancellationException("cancelled")
+            cycle.storage.settleException = cancellation
+
+            val thrown =
+                kotlin.test.assertFailsWith<CancellationException> {
+                    engine(cycle).requestSync()
+                }
+
+            assertTrue(thrown === cancellation, "the engine replaced the cancellation")
+            val end = cycleEndEvent(cycle)
+            assertEquals(
+                SyncDiagnosticOutcome.CANCELLED,
+                end.outcome,
+                "the cancelled cycle was reported as $end",
+            )
+            assertEquals("cancelled", end.reasonCode)
+        }
+
+    /** The single event that closes the cycle: the start event has the outcome STARTED. */
+    private fun cycleEndEvent(cycle: Cycle): SyncDiagnosticEvent =
+        cycle.diagnostics.events.single {
+            it.stage == SyncDiagnosticStage.CYCLE &&
+                it.outcome != SyncDiagnosticOutcome.STARTED
         }
 
     @Test

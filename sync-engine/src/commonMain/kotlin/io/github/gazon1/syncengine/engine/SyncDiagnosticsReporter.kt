@@ -97,6 +97,7 @@ internal object SyncDiagnosticReasons {
     const val STALE_LEASE: String = "stale-lease"
     const val NO_LIVE_LEASE: String = "no-live-lease"
     const val CANCELLED: String = "cancelled"
+    const val CYCLE_FAILURE: String = "cycle-failure"
     const val NO_PENDING_WORK: String = "no-pending-work"
     const val TRANSPORT_FAILURE: String = "transport-failure"
     const val PROTOCOL_FAILURE_MISSING: String = "protocol-failure:missing-response"

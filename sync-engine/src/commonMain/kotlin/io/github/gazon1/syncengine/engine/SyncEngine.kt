@@ -147,6 +147,14 @@ public class SyncEngine(
                     cycleOutcome = SyncDiagnosticOutcome.CANCELLED
                     cycleReason = SyncDiagnosticReasons.CANCELLED
                     throw cancellation
+                } catch (expectedFailure: Throwable) {
+                    // The cycle left its body with an exception or an error: the outcome of
+                    // the cycle is FAILED and the original throwable leaves the engine
+                    // unchanged. The reason code is stable and carries no text of the
+                    // throwable, so no adapter detail can leak into the diagnostics.
+                    cycleOutcome = SyncDiagnosticOutcome.FAILED
+                    cycleReason = SyncDiagnosticReasons.CYCLE_FAILURE
+                    throw expectedFailure
                 } finally {
                     val duration = reporter.elapsedSince(cycleStart)
                     cycleDurationNanos = duration
