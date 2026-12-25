@@ -1,0 +1,43 @@
+// Coverage reporting with Kover on main and on demand.
+amends "../lib/Workflow.pkl"
+
+import "../lib/Policy.pkl" as Policy
+
+name = "Coverage Report"
+
+on {
+  push {
+    branches {
+      "main"
+    }
+  }
+  workflow_dispatch = new WorkflowDispatch {}
+}
+
+permissions = Policy.readOnlyPermissions()
+
+concurrency = Policy.perRefConcurrency("coverage", true)
+
+jobs {
+  ["coverage"] {
+    name = "Kover coverage report"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 30
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      new {
+        name = "Run tests and generate Kover reports"
+        run = "./gradlew :sync-contract:jvmTest :sync-engine:jvmTest :koverXmlReport :koverHtmlReport :koverVerify --console=plain"
+      }
+      Policy.uploadArtifact(new Policy.ArtifactUpload {
+        artifactName = "coverage-report"
+        path = "build/reports/kover/\nsync-contract/build/test-results/\nsync-engine/build/test-results/"
+        retentionDays = 14
+        stepName = "Upload coverage reports"
+        condition = "${{ always() }}"
+      })
+    }
+  }
+}

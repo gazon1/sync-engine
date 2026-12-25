@@ -45,15 +45,19 @@ data class ResolvedExternalModule(
 
 fun resolveExternalArtifacts(configurationName: String): List<ResolvedExternalModule> {
     val configuration: Configuration = configurations.getByName(configurationName)
-    return configuration.incoming.artifactView {
-        // Android unit-test configurations include the module's own main output as a project
-        // dependency; exclude it so only the external (JitPack + transitive) artifacts are
-        // resolved and checked here.
-        componentFilter { it !is ProjectComponentIdentifier }
-    }.artifacts.artifacts.mapNotNull { artifact ->
-        val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier ?: return@mapNotNull null
-        ResolvedExternalModule(id.group, id.module, id.version, artifact.file)
-    }
+    return configuration.incoming
+        .artifactView {
+            // Android unit-test configurations include the module's own main output as a project
+            // dependency; exclude it so only the external (JitPack + transitive) artifacts are
+            // resolved and checked here.
+            componentFilter { it !is ProjectComponentIdentifier }
+        }.artifacts.artifacts
+        .mapNotNull { artifact ->
+            val id =
+                artifact.id.componentIdentifier as? ModuleComponentIdentifier
+                    ?: return@mapNotNull null
+            ResolvedExternalModule(id.group, id.module, id.version, artifact.file)
+        }
 }
 
 fun verifyJitpackClasspath(
@@ -65,11 +69,12 @@ fun verifyJitpackClasspath(
     val byCoordinate = modules.associateBy { "${it.group}:${it.module}" }
     requiredJitpackModules.forEach { (module, extension) ->
         val coordinate = "$jitpackGroup:$module"
-        val resolved = byCoordinate[coordinate]
-            ?: error(
-                "$configurationName did not resolve $coordinate; " +
-                    "resolved=${modules.map { "${it.group}:${it.module}" }.sorted()}"
-            )
+        val resolved =
+            byCoordinate[coordinate]
+                ?: error(
+                    "$configurationName did not resolve $coordinate; " +
+                        "resolved=${modules.map { "${it.group}:${it.module}" }.sorted()}",
+                )
         check(resolved.file.extension == extension) {
             "$configurationName resolved $coordinate as ${resolved.file.name}, expected .$extension"
         }
@@ -85,48 +90,76 @@ fun verifyJitpackClasspath(
     check(forbidden.isEmpty()) {
         "$configurationName resolved forbidden module(s): $forbidden"
     }
-    val resolvedJitpack = jitpackModules.map { "${it.module}:${it.version}" }.sorted().joinToString(", ")
+    val resolvedJitpack =
+        jitpackModules
+            .map {
+                "${it.module}:${it.version}"
+            }.sorted()
+            .joinToString(", ")
     println(
-        "$configurationName: verified ${requiredJitpackModules.size} JitPack coordinate variant(s) " +
-            "(${modules.size} external artifacts total; JitPack modules: $resolvedJitpack)"
+        "$configurationName: verified " +
+            "${requiredJitpackModules.size} JitPack coordinate variant(s) " +
+            "(${modules.size} external artifacts total; JitPack modules: $resolvedJitpack)",
     )
 }
 
 // The Android variant of every published artifact. `:sync-engine` depends on `:sync-contract`,
 // so the contract variant must be resolved transitively as well.
-val mainJitpackModules = mapOf(
-    "sync-contract-android" to "aar",
-    "sync-engine-android" to "aar",
-)
+val mainJitpackModules =
+    mapOf(
+        "sync-contract-android" to "aar",
+        "sync-engine-android" to "aar",
+    )
 val forbiddenMainJitpackModules = emptySet<String>()
 
 tasks.register("verifyJitpackClasspaths") {
     group = "verification"
     description =
-        "Resolve and verify the Android JitPack classpaths, AAR variants, transitive dependencies and versions."
+        "Resolve and verify the Android JitPack classpaths, AAR variants, " +
+        "transitive dependencies and versions."
     doLast {
-        verifyJitpackClasspath("debugCompileClasspath", mainJitpackModules, forbiddenMainJitpackModules)
-        verifyJitpackClasspath("debugRuntimeClasspath", mainJitpackModules, forbiddenMainJitpackModules)
-        verifyJitpackClasspath("debugUnitTestCompileClasspath", mainJitpackModules, forbiddenMainJitpackModules)
-        verifyJitpackClasspath("debugUnitTestRuntimeClasspath", mainJitpackModules, forbiddenMainJitpackModules)
+        verifyJitpackClasspath(
+            "debugCompileClasspath",
+            mainJitpackModules,
+            forbiddenMainJitpackModules,
+        )
+        verifyJitpackClasspath(
+            "debugRuntimeClasspath",
+            mainJitpackModules,
+            forbiddenMainJitpackModules,
+        )
+        verifyJitpackClasspath(
+            "debugUnitTestCompileClasspath",
+            mainJitpackModules,
+            forbiddenMainJitpackModules,
+        )
+        verifyJitpackClasspath(
+            "debugUnitTestRuntimeClasspath",
+            mainJitpackModules,
+            forbiddenMainJitpackModules,
+        )
     }
 }
 
 // The Android unit-test runner does not expose the resolved classpath as `java.class.path`,
 // so the names of the resolved artifacts are handed to the test explicitly. The test then
 // asserts that the published Android variants are part of the unit-test runtime classpath.
-class ResolvedArtifactNames(private val configuration: Configuration) : CommandLineArgumentProvider {
+class ResolvedArtifactNames(
+    private val configuration: Configuration,
+) : CommandLineArgumentProvider {
     override fun asArguments(): List<String> =
         listOf(
             "-Djitpack.runtimeArtifacts=" +
-                configuration.incoming.artifactView {
-                    componentFilter { it !is ProjectComponentIdentifier }
-                }.artifacts.artifacts.joinToString(",") { it.file.name }
+                configuration.incoming
+                    .artifactView {
+                        componentFilter { it !is ProjectComponentIdentifier }
+                    }.artifacts.artifacts
+                    .joinToString(",") { it.file.name },
         )
 }
 
 tasks.withType<Test>().configureEach {
     jvmArgumentProviders.add(
-        ResolvedArtifactNames(configurations.getByName("debugUnitTestRuntimeClasspath"))
+        ResolvedArtifactNames(configurations.getByName("debugUnitTestRuntimeClasspath")),
     )
 }

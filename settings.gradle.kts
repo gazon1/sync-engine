@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "sync-engine"
 
-include(":sync-contract", ":sync-engine", ":sync-testkit", ":examples", ":docs")
+include(":sync-contract", ":sync-engine", ":examples", ":docs")

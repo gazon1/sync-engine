@@ -1,0 +1,299 @@
+// The required pull-request gate and post-merge verification matrix.
+//
+// A pull request targeting main is always verified: there are no path filters
+// on the pull_request trigger, so documentation-only PRs still report the
+// required `CI gate` status. The aggregate gate is the single required check.
+amends "../lib/Workflow.pkl"
+
+import "../lib/Policy.pkl" as Policy
+
+name = "CI"
+
+on {
+  push {
+    branches {
+      "main"
+    }
+  }
+  // No branch or path filter: every pull request is verified, including
+  // stacked PRs whose base is another topic branch.
+  pull_request = new PullRequest {}
+  workflow_dispatch = new WorkflowDispatch {}
+}
+
+permissions = Policy.readOnlyPermissions()
+
+concurrency = Policy.perRefConcurrency("build", true)
+
+jobs {
+  ["contract-tests"] {
+    name = "Contract common tests"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 20
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      new {
+        name = "Run contract common tests"
+        run = "./gradlew :sync-contract:jvmTest --console=plain"
+      }
+      new {
+        name = "Verify executed tests and summarize"
+        `if` = "${{ always() }}"
+        run = "python3 scripts/check-test-results.py --label sync-contract --min-tests 1 --summary sync-contract/build/test-results/jvmTest"
+      }
+      new {
+        name = "Publish test report"
+        `if` = "${{ always() }}"
+        uses = "mikepenz/action-junit-report"
+        with {
+          ["report_paths"] = "sync-contract/build/test-results/jvmTest/TEST-*.xml"
+          ["annotate_only"] = true
+          ["detailed_summary"] = true
+          ["include_empty_in_summary"] = false
+          ["skip_success_summary"] = true
+        }
+      }
+      Policy.uploadArtifact(new Policy.ArtifactUpload {
+        artifactName = "contract-test-reports"
+        path = "sync-contract/build/test-results/jvmTest/\nsync-contract/build/reports/tests/jvmTest/"
+        retentionDays = 7
+        stepName = "Upload contract test reports"
+        condition = "${{ always() }}"
+      })
+    }
+  }
+
+  ["engine-tests"] {
+    name = "Engine common tests"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 20
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      new {
+        name = "Run engine common tests"
+        run = "./gradlew :sync-engine:jvmTest --console=plain"
+      }
+      new {
+        name = "Verify executed tests and summarize"
+        `if` = "${{ always() }}"
+        run = "python3 scripts/check-test-results.py --label sync-engine --min-tests 1 --summary sync-engine/build/test-results/jvmTest"
+      }
+      new {
+        name = "Publish test report"
+        `if` = "${{ always() }}"
+        uses = "mikepenz/action-junit-report"
+        with {
+          ["report_paths"] = "sync-engine/build/test-results/jvmTest/TEST-*.xml"
+          ["annotate_only"] = true
+          ["detailed_summary"] = true
+          ["include_empty_in_summary"] = false
+          ["skip_success_summary"] = true
+        }
+      }
+      Policy.uploadArtifact(new Policy.ArtifactUpload {
+        artifactName = "engine-test-reports"
+        path = "sync-engine/build/test-results/jvmTest/\nsync-engine/build/reports/tests/jvmTest/"
+        retentionDays = 7
+        stepName = "Upload engine test reports"
+        condition = "${{ always() }}"
+      })
+    }
+  }
+
+  ["jvm-build"] {
+    name = "JVM build"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 20
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      new {
+        name = "Build JVM artifacts"
+        run = "./gradlew :sync-contract:jvmJar :sync-engine:jvmJar :examples:assemble --console=plain"
+      }
+    }
+  }
+
+  ["android-compile"] {
+    name = "Android compilation"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 25
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      Policy.setupAndroidSdk()
+      new {
+        name = "Compile Android targets"
+        run = "./gradlew :sync-contract:compileAndroidMain :sync-engine:compileAndroidMain --console=plain"
+      }
+    }
+  }
+
+  ["static-checks"] {
+    name = "Static checks"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 25
+    steps {
+      Policy.checkout()
+      Policy.setupJdk()
+      Policy.setupGradle()
+      Policy.setupMise()
+      new {
+        name = "ktlint formatting"
+        run = "python3 scripts/ktlint-lint.py --require"
+      }
+      new {
+        name = "Detekt semantic analysis"
+        run = "./gradlew detektAll --console=plain"
+      }
+      new {
+        name = "Workflow sources are current"
+        run = "python3 scripts/pkl-workflows.py check"
+      }
+      new {
+        name = "Workflow policy tests"
+        run = "python3 scripts/pkl-workflows.py test"
+      }
+      new {
+        name = "Workflow contract tests"
+        run = "python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v"
+      }
+      new {
+        name = "Action pins are locked commits"
+        run = "python3 scripts/check-action-pins.py"
+      }
+      new {
+        name = "Workflows pass actionlint and ShellCheck"
+        run = "actionlint -shellcheck=\"$(command -v shellcheck)\" .github/workflows/*.yml"
+      }
+      new {
+        name = "Workflows are valid YAML"
+        run = "yamllint -c .yamllint.yml .github/workflows/*.yml"
+      }
+      Policy.uploadArtifact(new Policy.ArtifactUpload {
+        artifactName = "detekt-reports"
+        path = "sync-contract/build/reports/detekt/\nsync-engine/build/reports/detekt/"
+        retentionDays = 7
+        stepName = "Upload Detekt reports"
+        condition = "${{ always() }}"
+      })
+    }
+  }
+
+  // Release automation policy. semantic-release is the single authoritative version
+  // calculator: its commit-analysis rules, the version-sync plugin, the notes limit, the
+  // changelog decision and the guarded release workflow are asserted here instead of
+  // being discovered while a release is being cut.
+  ["release-policy"] {
+    name = "Release automation policy"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 20
+    steps {
+      Policy.checkoutWithHistory()
+      new {
+        name = "Fetch main for the commitlint range"
+        run = "git fetch --no-tags --force origin main:refs/remotes/origin/main"
+      }
+      Policy.setupMise()
+      new {
+        name = "Install the release toolchain from the lockfile"
+        run = "npm ci"
+      }
+      new {
+        name = "Lint PR commit messages"
+        run = "npm run lint:commits"
+      }
+      new {
+        name = "Lint PR title"
+        `if` = "github.event_name == 'pull_request'"
+        env {
+          ["PR_TITLE"] = "${{ github.event.pull_request.title }}"
+        }
+        run = "printf '%s\\n' \"$PR_TITLE\" | npx commitlint"
+      }
+      new {
+        name = "Run the semantic-release policy tests"
+        run = "scripts/test-release-policy.sh"
+      }
+    }
+  }
+
+  // The single required status check on main. It runs even when a lane fails
+  // and only succeeds when every lane actually succeeded.
+  ["ci-gate"] {
+    name = "CI gate"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 5
+    `if` = "${{ always() }}"
+    needs {
+      "contract-tests"
+      "engine-tests"
+      "jvm-build"
+      "android-compile"
+      "static-checks"
+      "release-policy"
+    }
+    env {
+      ["CONTRACT_TESTS"] = "${{ needs.contract-tests.result }}"
+      ["ENGINE_TESTS"] = "${{ needs.engine-tests.result }}"
+      ["JVM_BUILD"] = "${{ needs.jvm-build.result }}"
+      ["ANDROID_COMPILE"] = "${{ needs.android-compile.result }}"
+      ["STATIC_CHECKS"] = "${{ needs.static-checks.result }}"
+      ["RELEASE_POLICY"] = "${{ needs.release-policy.result }}"
+    }
+    steps {
+      new {
+        name = "Verify every required lane succeeded"
+        run =
+          """
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "contract-tests:${CONTRACT_TESTS}" \
+            "engine-tests:${ENGINE_TESTS}" \
+            "jvm-build:${JVM_BUILD}" \
+            "android-compile:${ANDROID_COMPILE}" \
+            "static-checks:${STATIC_CHECKS}" \
+            "release-policy:${RELEASE_POLICY}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            if [ "$result" != "success" ]; then
+              echo "::error::${name} did not succeed (result: ${result})"
+              failed=1
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "::error::not every required lane succeeded"
+            exit 1
+          fi
+          echo "every required lane succeeded"
+          """
+      }
+    }
+  }
+
+  // Release automation. Runs only on a push to main, only after the "CI gate"
+  // aggregate succeeded, and only for the commit that gate verified. The reusable
+  // workflow owns the dry-run vs publish separation and the release credential.
+  ["release"] {
+    name = "Semantic release"
+    `if` = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    needs {
+      "ci-gate"
+    }
+    uses = "./.github/workflows/semantic-release.yml"
+    with {
+      ["publish"] = true
+    }
+    secrets {
+      ["RELEASE_DEPLOY_KEY"] = "${{ secrets.RELEASE_DEPLOY_KEY }}"
+    }
+    permissions = Policy.contentsWritePermissions()
+  }
+}

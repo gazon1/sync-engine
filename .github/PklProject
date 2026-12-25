@@ -1,0 +1,17 @@
+amends "pkl:Project"
+
+package {
+  name = "sync-engine-workflows"
+  baseUri = "package://github.com/gazon1/sync-engine/.github/pkl@0.1.0"
+  version = "0.1.0"
+  packageZipUrl = "https://github.com/gazon1/sync-engine/archive/refs/heads/main.zip"
+}
+
+dependencies {
+  ["com.github.actions"] {
+    uri = "package://pkg.pkl-lang.org/pkl-pantry/com.github.actions@1.10.0"
+  }
+  ["pkl.pipe"] {
+    uri = "package://pkg.pkl-lang.org/pkl-pantry/pkl.pipe@1.0.5"
+  }
+}

@@ -17,7 +17,8 @@
 
 ## Verification
 
-- [ ] `./gradlew build check spotlessCheck detekt`
+- [ ] `just check` (or `./gradlew check`, `./gradlew detektAll`, `python3 scripts/ktlint-lint.py --require`)
+- [ ] Workflow changes regenerated with `just workflows`; `just workflows-check` passes.
 - [ ] Deterministic tests added/updated where behavior changed.
 - [ ] Documentation and ADRs updated where needed.
 

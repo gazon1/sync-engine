@@ -239,12 +239,22 @@ analyzer is configured with the `angular` preset and explicit release rules:
 | `docs: ...` | none | no release |
 | `chore: ...` | none | no release |
 | `ci: ...` | none | no release |
+| `spec: ...` | none | no release |
 | `revert: ...` | none | no release |
 
 The breaking-change rule is a **major** release even below `1.0.0`: a breaking change is a
 breaking change, and the version number says so. Every rule above is asserted by
 `scripts/tests/test-release-policy.cjs`, including the no-release commits and the idempotent
 rerun.
+
+The commit messages are checked by `commitlint` with the Conventional Commits rules and the
+`spec` type of the table above; the configuration is `commitlint.config.js`. Two kinds of
+messages are not part of that check, because they carry no Conventional Commits type and take
+no part in the release calculation either:
+
+* merge commits, which GitHub and the branch automation of this repository write;
+* the placeholder messages (a single `.` or `,`) that the branch automation wrote for the
+  commits of the working branches.
 
 ### The pre-1.0 policy
 

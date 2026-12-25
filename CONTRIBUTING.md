@@ -11,15 +11,27 @@ Thanks for helping improve Sync Engine.
 
 ## Build and checks
 
-Use JDK 21 and the checked-in Gradle Wrapper.
+Use JDK 21, the checked-in Gradle Wrapper, and the pinned CLI tools from `mise.toml`.
 
 ```bash
+mise install
+just --list
 ./gradlew build
 ./gradlew check
-./gradlew spotlessCheck detekt
+./gradlew detektAll
+python3 scripts/ktlint-lint.py --require
 ```
 
-Apply formatting with `./gradlew spotlessApply`.
+Apply formatting with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
+The recipes of the repository live in the `justfile` and in the modules under `.just/`; `just --list`
+shows them all. Run `just check` for the full local verification set, including workflow parity and
+contract tests.
+When changing GitHub Actions, edit the Pkl source under `.github/pkl/workflows/` and run `just workflows`,
+`just workflows-check` and `just workflows-test`.
+
+The release automation has its own policy test: `scripts/test-release-policy.sh` (after `npm ci`)
+asserts the release rules, the version synchronization and the guarded release workflow. It is part
+of `just check` and of the `release-policy` lane of the CI.
 
 ## Pull requests
 
@@ -39,7 +51,7 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 | `feat:` | minor |
 | `fix:` / `perf:` | patch |
 | `feat!:` or a `BREAKING CHANGE:` footer | major |
-| `docs:`, `chore:`, `ci:`, `revert:` | no release |
+| `docs:`, `chore:`, `ci:`, `spec:`, `revert:` | no release |
 
 The commit messages and the pull request title are checked by `commitlint` in CI. The full
 release policy, the baseline-tag migration and the recovery path are documented in

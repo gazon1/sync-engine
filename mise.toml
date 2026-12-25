@@ -1,6 +1,5 @@
-# One toolchain file for the external binaries the release automation shells out to.
-# mise installs and pins these; CI and local runs read the same file.
-# Gradle/JVM tooling is managed by ./gradlew and gradle.properties, not here.
+# Pinned external command-line tools. Local checks and CI install the same
+# versions from this file; there is no second version pin in scripts or YAML.
 #
 # Node runs the release toolchain: semantic-release decides the version, the tag
 # and the release notes, and commitlint lints pull request titles. The pin matches
@@ -8,4 +7,12 @@
 # first-party plugins ask for ">= 26.13", so 26.15.0 is the pinned LTS line that
 # satisfies all of them (see package.json "engines").
 [tools]
+pkl = "0.33.2"
+ktlint = "1.8.0"
+actionlint = "1.7.12"
+shellcheck = "0.10.0"
+yamllint = "1.38.0"
+# `just` runs the recipes of the repository: the `justfile` and the modules
+# under `.just/` are the entry point of every local verification.
+just = "1.57.0"
 node = "26.15.0"

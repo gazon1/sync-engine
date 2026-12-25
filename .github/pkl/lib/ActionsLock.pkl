@@ -1,0 +1,72 @@
+// The registry of the third-party actions the workflows run.
+//
+// A workflow source names an action by its base ("actions/checkout"). The
+// lock file names the version that base is at and the commit it is pinned
+// to, and the renderer turns the base into `owner/repo@<sha> # <version>`.
+//
+// The lock file is the single source of truth for both facts. The version of
+// an entry lives in the comment next to its reference, which is the shape
+// Renovate writes and reads back. A YAML parser drops comments, so the file
+// is read as text and the entries are taken from it line by line.
+module syncengine.workflows.ActionsLock
+
+local const entryPattern =
+  Regex("^[ \\t]*-[ \\t]*uses:[ \\t]*(?<base>[^ \\t@]+)@(?<sha>[0-9a-f]{40})[ \\t]*#[ \\t]*(?<version>[^ \\t]+)[ \\t]*$")
+
+/// The lock file, read as text from the repository root or `.github/`.
+local const lockText: String =
+  let (pwd = read("env:PWD"))
+    read?("file://\(pwd)/.github/pkl/actions.lock.yml")?.text
+      ?? read?("file://\(pwd)/pkl/actions.lock.yml")?.text
+      ?? throw("The action lock file was not found. Run the generator from the repository root.")
+
+/// Every pinned action, keyed by its base.
+local const entries: Mapping<String, ActionEntry> =
+  lockText
+    .split("\n")
+    .toList()
+    .map((it) -> entryPattern.matchEntire(it))
+    .filterNonNull()
+    .toMap(
+      (it) -> it.groups[1].value,
+      (it) ->
+        new ActionEntry {
+          base = it.groups[1].value
+          sha = it.groups[2].value
+          version = it.groups[3].value
+        }
+    )
+    .toMapping()
+
+class ActionEntry {
+  /// The base of the reference, for example `actions/checkout`.
+  base: String
+
+  /// The commit the action is pinned to.
+  sha: String
+
+  /// The version the commit belongs to, for example `v7`.
+  version: String
+}
+
+/// The pinned references, keyed by base. Exposed for the tests.
+hidden const actions: Mapping<String, ActionEntry> = entries
+
+/// The pinned reference of an action, ready to be rendered.
+///
+/// A local action (`./.github/actions/...`) and a container image are left
+/// alone: the first is code in this repository, the second is not an action
+/// reference at all.
+function renderUses(uses: Any): Any =
+  if (uses == null)
+    null
+  else if (uses.startsWith("./") || uses.startsWith("docker://"))
+    uses
+  else
+    let (entry = entries[uses])
+      if (entry == null)
+        throw("Action '\(uses)' is not in the lock file. Run 'just actions-lock' to add it.")
+      else
+        new RenderDirective {
+          text = " \(entry.base)@\(entry.sha) # \(entry.version)"
+        }

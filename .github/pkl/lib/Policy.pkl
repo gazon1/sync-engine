@@ -1,0 +1,176 @@
+// Shared workflow policy: safe checkouts, least-privilege permissions,
+// per-ref concurrency, artifact uploads and the common CI setup steps.
+module syncengine.workflows.Policy
+
+import "@com.github.actions/Workflow.pkl" as PantryWorkflow
+
+import "Workflow.pkl" as WorkflowModel
+
+// ---------------------------------------------------------------------------
+// Checkout
+// ---------------------------------------------------------------------------
+
+local function safeCheckout(stepName: String?, runIf: String?): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = stepName
+    `if` = runIf
+    uses = "actions/checkout"
+    with = new Mapping<String, Any> { ["persist-credentials"] = false }
+  }
+
+/// A checkout that leaves no credential behind.
+function checkout(): PantryWorkflow.Step = safeCheckout(null, null)
+
+/// A checkout that leaves no credential behind and carries a display name.
+function checkoutWithName(stepName: String(!isEmpty)): PantryWorkflow.Step = safeCheckout(stepName, null)
+
+/// A checkout that leaves no credential behind and fetches the whole history.
+/// The release policy needs the tags and the commits of `main`, not only the
+/// tip of the ref that triggered the run.
+function checkoutWithHistory(): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = "Check out the repository with its history"
+    uses = "actions/checkout"
+    with = new Mapping<String, Any> {
+      ["fetch-depth"] = 0
+      ["persist-credentials"] = false
+    }
+  }
+
+/// A checkout that leaves no credential behind and runs under a condition.
+function checkoutWithCondition(condition: String(!isEmpty)): PantryWorkflow.Step =
+  safeCheckout(null, condition)
+
+// ---------------------------------------------------------------------------
+// Setup steps
+// ---------------------------------------------------------------------------
+
+/// JDK 21, the version all Gradle toolchains in this repository target.
+function setupJdk(): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = "Set up JDK 21"
+    uses = "actions/setup-java"
+    with = new Mapping<String, Any> {
+      ["distribution"] = "temurin"
+      ["java-version"] = "21"
+    }
+  }
+
+/// Gradle with the wrapper's cache policy.
+function setupGradle(): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = "Set up Gradle"
+    uses = "gradle/actions/setup-gradle"
+  }
+
+/// Installs the external CLI tools pinned in mise.toml (ktlint, Pkl, linters).
+function setupMise(): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = "Set up mise tools"
+    uses = "jdx/mise-action"
+    with = new Mapping<String, Any> {
+      ["install"] = true
+      ["cache"] = true
+    }
+  }
+
+/// Ensures the Android platform the build declares is available.
+function setupAndroidSdk(): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = "Ensure Android platform 36"
+    run =
+      """
+      set -euo pipefail
+      sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+      if [ -z "$sdk_root" ]; then
+        echo "::error::no Android SDK found (ANDROID_SDK_ROOT and ANDROID_HOME are unset)" >&2
+        exit 1
+      fi
+      if [ -f "$sdk_root/platforms/android-36/android.jar" ]; then
+        echo "platforms;android-36 is already on the runner"
+        exit 0
+      fi
+      sdkmanager="$(find "$sdk_root/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort | tail -1 || true)"
+      if [ -z "$sdkmanager" ]; then
+        echo "::error::no sdkmanager under $sdk_root/cmdline-tools" >&2
+        exit 1
+      fi
+      yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+      "$sdkmanager" "platforms;android-36"
+      """
+  }
+
+// ---------------------------------------------------------------------------
+// Artifacts
+// ---------------------------------------------------------------------------
+
+/// The upload of one artifact.
+class ArtifactUpload {
+  /// The name of the artifact, as GitHub shows it in the run.
+  artifactName: String(!isEmpty)
+
+  /// The paths of the files the artifact holds.
+  path: String(!isEmpty)
+
+  /// How long GitHub keeps the artifact, in days.
+  retentionDays: Int?
+
+  /// What a missing file means for the job.
+  missing: "warn" | "error" | "ignore" = "warn"
+
+  /// The name of the step, as GitHub shows it in the log.
+  stepName: String?
+
+  /// The condition under which the step runs.
+  condition: String?
+}
+
+function uploadArtifact(upload: ArtifactUpload): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = upload.stepName
+    `if` = upload.condition
+    uses = "actions/upload-artifact"
+    with = uploadInputs(upload)
+  }
+
+local function uploadInputs(upload: ArtifactUpload): Mapping<String, String | Number | Boolean> =
+  if (upload.retentionDays == null)
+    new {
+      ["name"] = upload.artifactName
+      ["path"] = upload.path
+      ["if-no-files-found"] = upload.missing
+    }
+  else
+    new {
+      ["name"] = upload.artifactName
+      ["path"] = upload.path
+      ["if-no-files-found"] = upload.missing
+      ["retention-days"] = checkedRetention(upload.artifactName, upload.retentionDays)
+    }
+
+local function checkedRetention(name: String, days: Int?): Int =
+  if (days == null)
+    throw("The artifact '\(name)' has no retention to check.")
+  else if (days < 1)
+    throw("The artifact '\(name)' needs a retention of at least one day, got \(days).")
+  else
+    days
+
+// ---------------------------------------------------------------------------
+// Permissions and concurrency
+// ---------------------------------------------------------------------------
+
+/// Permissions of a workflow that reads the repository and nothing else.
+function readOnlyPermissions(): PantryWorkflow.Permissions =
+  new PantryWorkflow.Permissions { contents = "read" }
+
+/// Permissions of a workflow whose only write is updating the repository.
+function contentsWritePermissions(): PantryWorkflow.Permissions =
+  new PantryWorkflow.Permissions { contents = "write" }
+
+/// A concurrency group that runs once per ref.
+function perRefConcurrency(prefix: String(!isEmpty), cancelInProgress: Boolean): WorkflowModel.Concurrency =
+  new WorkflowModel.Concurrency {
+    group = "\(prefix)-${{ github.ref }}"
+    `cancel-in-progress` = cancelInProgress
+  }

@@ -2,7 +2,7 @@
 
 Reusable Kotlin Multiplatform synchronization engine for **Android and JVM**.
 
-> **Status: foundation in progress.** This repository currently contains project structure and build infrastructure. It is not yet a production-ready synchronization library. Public contracts and runtime behavior will be introduced incrementally, with tests and documented invariants.
+> **Status: implementation foundation.** This repository contains the implemented public contract and synchronization engine with deterministic tests, but it is not yet a production-ready synchronization library and its API is not stable. Concrete persistence, transport and application-specific adapters remain consumer responsibilities.
 
 ## Goals
 
@@ -17,36 +17,46 @@ Reusable Kotlin Multiplatform synchronization engine for **Android and JVM**.
 | --- | --- |
 | `:sync-contract` | Public types and ports: transport, persistence, clock, outcomes, and policy boundaries. No Android, Room, networking client, DI, or application models. |
 | `:sync-engine` | Platform-independent orchestration and synchronization state machine. Depends on the contract, not on a concrete database or transport. |
-| `:sync-testkit` | Deterministic fakes and reusable contract/concurrency test scenarios for consumers. |
 | `:examples` | Small JVM usage examples, separate from production modules. |
 | `:docs` | Aggregated API documentation and architecture material. |
 
-A Room adapter is intentionally **not** part of the initial foundation. It will be added as a separate `:sync-room` module when its adapter contract and supported Room runtime variants are defined. Core modules must not depend on Room.
+Reusable fakes and deterministic scenarios live in `commonTest` source sets of the two production modules, not in a separate production module. Concrete persistence and transport adapters live in consumer applications; core modules must not depend on Room.
 
 ## Architecture
 
-The intended processing boundary is:
+The processing pipeline is:
 
 ```text
 Fetch -> Validate -> Apply -> Commit
 ```
 
-The cursor advances only after the corresponding remote changes have been safely applied. Fetching remote data and mutating local state are separate operations.
+The cursor advances only after the corresponding remote changes have been safely applied. Fetching remote data and mutating local state are separate operations. Validation ownership and page/cursor safety are defined in the contract specification.
 
-See [architecture overview](docs/architecture/overview.md), [behavioral invariants](docs/architecture/invariants.md), and [ADR 0001](docs/adr/0001-module-boundaries.md).
+See [contract specification](docs/spec/sync-contract.md), [architecture overview](docs/architecture/overview.md), [behavioral invariants](docs/architecture/invariants.md), [ADR 0001](docs/adr/0001-module-boundaries.md), and [ADR 0002](docs/adr/0002-sync-contract.md).
 
 ## Build
 
-Requirements: JDK 21. The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
+Requirements: JDK 21 and [mise](https://mise.jdx.dev/) for the pinned CLI tools (`ktlint`, Pkl, `actionlint`, ShellCheck, `yamllint`, Node).
+The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
 
 ```bash
+mise install
+just --list
 ./gradlew build
 ./gradlew check
-./gradlew spotlessCheck detekt
-./gradlew koverXmlReport koverHtmlReport
+./gradlew detektAll
+python3 scripts/ktlint-lint.py --require
+./gradlew :koverXmlReport :koverHtmlReport :koverVerify
 ```
 
-Format Kotlin and Gradle Kotlin DSL with `./gradlew spotlessApply`.
+Coverage is aggregated only for the production modules (`:sync-contract` and `:sync-engine`).
+
+Format Kotlin and Gradle Kotlin DSL with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
+The recipes of the repository live in the `justfile` and in the modules under `.just/`; `just --list`
+shows them all. Run `just check` to run the local equivalent of the CI verification lanes.
+
+GitHub Actions workflows are generated from Pkl sources under `.github/pkl/`; edit the source and run `just workflows`.
+See [workflow sources](docs/architecture/workflow-sources.md).
 
 ## Supported targets
 

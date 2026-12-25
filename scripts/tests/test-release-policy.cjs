@@ -166,7 +166,7 @@ async function main() {
             "release:dry-run": "semantic-release --dry-run --no-ci",
             "lint:commits": "commitlint --from origin/main --to HEAD",
         });
-        assert.deepEqual(pkg.commitlint.extends, ["@commitlint/config-conventional"]);
+        assert.equal(pkg.commitlint, undefined, "the commitlint config lives in commitlint.config.js");
         assert.deepEqual(pkg.devDependencies, {
             "@commitlint/cli": "21.3.0",
             "@commitlint/config-conventional": "21.3.0",
@@ -189,6 +189,42 @@ async function main() {
         assert.match(read("CONTRIBUTING.md"), /Conventional Commits/);
     });
 
+    await test("the commitlint policy accepts the messages of this repository", () => {
+        const config = require(path.join(ROOT, "commitlint.config.js"));
+        assert.deepEqual(config.extends, ["@commitlint/config-conventional"]);
+        assert.deepEqual(config.rules["type-enum"][2], [
+            "build",
+            "chore",
+            "ci",
+            "docs",
+            "feat",
+            "fix",
+            "perf",
+            "refactor",
+            "revert",
+            "spec",
+            "style",
+            "test",
+        ]);
+        const ignored = (message) => config.ignores.some((rule) => rule(message));
+        assert.equal(ignored("."), true, "a placeholder message is ignored");
+        assert.equal(ignored(","), true, "a placeholder message is ignored");
+        assert.equal(ignored("Merge branch 'main' into 4-5"), true, "a merge commit is ignored");
+        assert.equal(ignored("feat(sync-engine): push a patch"), false, "a real message is checked");
+        assert.equal(ignored(""), false, "an empty message is checked");
+
+        const lint = (message) =>
+            runProcess(path.join(ROOT, "node_modules/.bin/commitlint"), [], {
+                cwd: ROOT,
+                input: `${message}\n`,
+                encoding: "utf8",
+            });
+        assert.equal(lint("feat(sync-engine): push a patch").status, 0, "a conventional message passes");
+        assert.equal(lint("spec(sync-contract): close an API edge case").status, 0, "the spec type passes");
+        assert.notEqual(lint("push a patch").status, 0, "a message without a type fails");
+        assert.notEqual(lint("").status, 0, "an empty message fails");
+    });
+
     await test("no competing manual release mechanism exists", () => {
         for (const removed of [
             ".github/workflows/release.yml",
@@ -203,13 +239,18 @@ async function main() {
         assert.doesNotMatch(build, /release-version\.sh/);
         assert.match(build, /release-policy:/);
         assert.match(build, /scripts\/test-release-policy\.sh/);
+        // The release job calls the reusable workflow, and only for a push to main.
         assert.match(
             build,
-            /release:\n\s+name: Semantic release\n\s+needs: \[ ci-gate \]\n\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/
+            /release:\n\s+name: Semantic release\n\s+if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\n\s+uses: \.\/\.github\/workflows\/semantic-release\.yml/
         );
-        // The release job consumes the required CI gate, it does not replace it.
+        // The release job consumes the required CI gate, it does not replace it, and the
+        // gate waits for the release policy lane as well.
         assert.match(build, /name: CI gate/);
-        assert.match(build, /needs:\n\s+- build\n\s+- release-policy/);
+        const gate = build.slice(build.indexOf("  ci-gate:"));
+        assert.match(gate, /needs:\n(?:\s+- [a-z-]+\n)*\s+- release-policy/);
+        const release = build.slice(build.indexOf("  release:"));
+        assert.match(release, /needs:\n\s+- ci-gate/);
     });
 
     await test(".releaserc.json encodes the release policy", () => {
@@ -333,7 +374,7 @@ async function main() {
         assert.ok(verifyIndex < createIndex, "workflow must verify state before semantic-release");
         const dispatchSection = workflow.slice(
             workflow.indexOf("  workflow_dispatch:"),
-            workflow.indexOf("# Serialised")
+            workflow.indexOf("\nconcurrency:")
         );
         assert.doesNotMatch(
             dispatchSection,
@@ -791,7 +832,7 @@ async function main() {
 
     await test("only the two production artifacts are published", () => {
         const published = [];
-        for (const module of ["sync-contract", "sync-engine", "sync-testkit", "examples", "docs"]) {
+        for (const module of ["sync-contract", "sync-engine", "examples", "docs"]) {
             const buildFile = path.join(ROOT, module, "build.gradle.kts");
             assert.ok(fs.existsSync(buildFile), `${module} must have a build file`);
             const content = fs.readFileSync(buildFile, "utf8");

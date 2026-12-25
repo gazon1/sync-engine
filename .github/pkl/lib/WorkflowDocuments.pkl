@@ -1,0 +1,8 @@
+// The YAML of the workflows, read by the Pantry package `pkl.pipe`.
+//
+// The generated YAML is parsed by the same Pantry implementation that wrote
+// it, at the version the generator pins, so contract tests and the action-pin
+// gate do not carry a YAML parser of their own.
+module syncengine.workflows.WorkflowDocuments
+
+amends "package://pkg.pkl-lang.org/pkl-pantry/pkl.pipe@1.0.5#/yaml.pkl"

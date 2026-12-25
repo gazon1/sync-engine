@@ -13,9 +13,9 @@ object JvmConsumerProbe {
     private val classpath: String = System.getProperty("java.class.path") ?: ""
 
     fun publishedArtifactsOnClasspath(): List<String> =
-        classpath.split(File.pathSeparator)
+        classpath
+            .split(File.pathSeparator)
             .filter { entry ->
                 entry.contains("sync-contract-jvm") || entry.contains("sync-engine-jvm")
-            }
-            .map { entry -> entry.substringAfterLast(File.separator) }
+            }.map { entry -> entry.substringAfterLast(File.separator) }
 }

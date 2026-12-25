@@ -5,7 +5,6 @@ plugins {
 dependencies {
     dokka(project(":sync-contract"))
     dokka(project(":sync-engine"))
-    dokka(project(":sync-testkit"))
 }
 
 dokka {
