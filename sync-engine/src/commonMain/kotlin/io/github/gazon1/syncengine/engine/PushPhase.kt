@@ -90,9 +90,10 @@ public class PushPhase(
 
             val outcomes =
                 obtainOutcomes(
-                    patchIds,
-                    claimed.map { SyncScopedPatch(scope = it.scope, patch = it.patch) },
-                    lease,
+                    scope = scope,
+                    patchIds = patchIds,
+                    patches = claimed.map { SyncScopedPatch(scope = it.scope, patch = it.patch) },
+                    lease = lease,
                 )
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
                 return PushSummary(claimed.size, 0, 0, 0, 0)
@@ -225,13 +226,14 @@ public class PushPhase(
     }
 
     private suspend fun obtainOutcomes(
+        scope: SyncScope,
         patchIds: List<String>,
         patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): List<PushOutcome> {
         val result: PushBatchResult =
             try {
-                transport.push(patches, lease)
+                transport.push(scope, patches, lease)
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (e: Exception) {

@@ -255,6 +255,7 @@ internal class InMemoryTransport : SyncTransport {
     var pushException: Throwable? = null
     var pushGate: CompletableDeferred<Unit>? = null
     var pushHandler: (suspend (List<SyncScopedPatch>) -> PushBatchResult)? = null
+    val pushScopes = mutableListOf<SyncScope>()
     val pushCalls = mutableListOf<List<SyncScopedPatch>>()
     val pushLeases = mutableListOf<SyncScopeLease>()
 
@@ -266,9 +267,11 @@ internal class InMemoryTransport : SyncTransport {
     var liveLease: SyncScopeLease? = null
 
     override suspend fun push(
+        scope: SyncScope,
         patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): PushBatchResult {
+        pushScopes += scope
         pushCalls += patches
         pushLeases += lease
         liveLease?.let {

@@ -206,6 +206,7 @@ class PushPhaseTest {
             assertEquals("P-account", sent.patch.patchId)
             assertEquals(accountScope, sent.scope)
             assertEquals("", sent.scope.profileId)
+            assertEquals(accountScope, transport.pushScopes.single())
         }
 
     @Test

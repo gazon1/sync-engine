@@ -238,7 +238,7 @@ public interface SyncScopeProvider {
 }
 
 public interface SyncTransport {
-    public suspend fun push(patches: List<SyncScopedPatch>, lease: SyncScopeLease): PushBatchResult
+    public suspend fun push(scope: SyncScope, patches: List<SyncScopedPatch>, lease: SyncScopeLease): PushBatchResult
     public suspend fun pull(cursor: SyncCursor?, limit: Int, lease: SyncScopeLease): PullPage
 }
 
@@ -289,7 +289,7 @@ SyncDiagnostics.record is observational: an exception from a diagnostics observe
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
-- Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; each pushed patch carries its original record scope for routing (profile/account), and the adapter never serializes local owner/profile IDs as server authorization identity; per-patch outcomes and opaque cursor.
+- Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; push receives the active push-cycle `scope` plus each patch's original record scope for routing (profile/account), and the adapter never serializes local owner/profile IDs as server authorization identity; per-patch outcomes and opaque cursor.
 - Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving; a stale claim returns an empty list and claims nothing, stale settlement/release are no-ops, and stale shelving returns false without mutating the recreated scope.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
 - EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. It owns interpretation of event `kind`, `protocolVersion`, `profileId` and `payload`, returning `Unsupported` for newer protocol/unknown kinds, `Skipped` for an event outside the pulling profile's legacy rule, and `Corrupt` for an unreadable payload. There is no page-wide transaction.
@@ -304,7 +304,7 @@ Port ownership:
 - Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch; an Accepted outcome promotes the record's in-flight fields (when supplied) into confirmed fields, while Conflict clears the marker without promoting them.
 - Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
 - Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope; genuine storage failures still propagate.
-- A push batch carries each patch with its originating `SyncScope`; the transport adapter routes that scope without substituting the active profile or treating a local owner id as server authorization.
+- A push request carries the active push-cycle scope plus each patch with its originating `SyncScope`; the transport adapter routes that scope and request context without substituting the active profile for the record and without treating a local owner id as server authorization.
 - Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
 - Every push outcome settles independently; partial success is valid.
 - Do NOT add blanket stop-on-first-retry. Sing currently continues later independent batches after retryable outcomes. Stop only when explicit dependency/order says later work depends on failed work. V1 adds no generic dependency graph.
