@@ -16,12 +16,19 @@
 # no tag, no release, no write credential. There is no input that turns it into
 # a publication.
 #
-# This repository does not need tag-triggered Actions for the JitPack flow:
-# JitPack builds a public Git tag on demand. The publication therefore uses the
-# workflow's own `GITHUB_TOKEN` with `contents: write`, and the dry-run job gets
-# a read-only token. If a future workflow must react to the pushed tag, revisit
-# the credential model (a GitHub App installation token) before relying on it:
-# a tag pushed with `GITHUB_TOKEN` does not trigger other workflows.
+# The publication pushes the release commit and the release tag with a
+# repository-scoped deploy key (`RELEASE_DEPLOY_KEY`), not with the workflow
+# token. Two properties of `GITHUB_TOKEN` make it unusable for that push:
+#   1. `main` is protected by the required "CI gate" status check. A commit
+#      pushed with `GITHUB_TOKEN` can never satisfy that check, because GitHub
+#      does not run workflows for pushes made with `GITHUB_TOKEN`. The release
+#      commit would be rejected by the branch protection, again and again.
+#   2. A tag pushed with `GITHUB_TOKEN` does not trigger other workflows.
+# A deploy key is write-only for this repository, is allowed to push to the
+# protected `main`, and does trigger workflows: the release commit gets its own
+# CI run, and the tag can start tag-triggered workflows. The GitHub Release
+# itself is created with the workflow token (`contents: write`); the dry-run
+# job gets a read-only token and no secret at all.
 name: Semantic release
 
 on:
@@ -55,6 +62,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          # The dry run writes nothing, so it needs no write credential at all. The
+          # checkout must not keep the workflow token in the local git
+          # configuration either: a credential that can push is a credential the
+          # dry run does not need.
+          persist-credentials: false
       # Fail closed before semantic-release can calculate a version: with no Git tag at all
       # semantic-release would publish the first release as 1.0.0. The repository's
       # pre-stable baseline is v0.1.0 (see docs/releasing.md, "Baseline tag migration").
@@ -97,6 +109,32 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
+      # The release commit and the release tag are pushed with the deploy key of the
+      # repository. The key is write-only, it is stored in the `RELEASE_DEPLOY_KEY`
+      # secret, and it is never available to a pull request: this job exists only for
+      # a push to `main` and for the manual dry run, which needs no credential at all.
+      - name: Use the release deploy key for git pushes
+        env:
+          RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RELEASE_DEPLOY_KEY" ]; then
+            echo "::error::the RELEASE_DEPLOY_KEY secret is missing; the release cannot push the release commit and the tag (see docs/releasing.md, 'Release credential')"
+            exit 1
+          fi
+          key_file="$RUNNER_TEMP/release_deploy_key"
+          install -m 600 /dev/null "$key_file"
+          printf '%s\n' "$RELEASE_DEPLOY_KEY" > "$key_file"
+          # Fail closed if any HTTP credential is left in the local git configuration:
+          # every push of this release must go through the deploy key.
+          if git config --local --get-regexp 'http\..*\.extraheader' > /dev/null 2>&1; then
+            echo "::error::a workflow credential is present in the local git configuration; refusing to publish"
+            exit 1
+          fi
+          git config --local core.sshCommand "ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          git remote set-url origin "git@github.com:${{ github.repository }}.git"
+          git remote -v
       - name: Require the migration baseline tag
         run: |
           set -euo pipefail

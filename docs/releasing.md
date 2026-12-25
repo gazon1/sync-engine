@@ -143,7 +143,8 @@ push to main
           |
           +-- resolve the release state (normal or recovery)
           +-- verify the release state again immediately before the release
-          +-- semantic-release: version, changelog, release commit, tag, GitHub Release
+          +-- semantic-release: version, changelog, release commit, tag (deploy key),
+          |                     GitHub Release (workflow token)
           +-- verify the tag from clean external JitPack consumers (JVM and Android)
 ```
 
@@ -153,14 +154,68 @@ event. A manual run of the reusable workflow (`workflow_dispatch`) is a **dry ru
 the commits, prints the version and the notes and writes nothing - there is no input that turns
 it into a publication.
 
-### Token model
+### Release credential
 
-The publication uses the workflow's own `GITHUB_TOKEN` with `contents: write`; the dry run gets
-a read-only token. A tag pushed with `GITHUB_TOKEN` does not trigger other workflows, which is
-why no tag-triggered workflow exists: JitPack builds the pushed tag on demand. If a future
-workflow has to react to the tag, the credential model has to be revisited (a GitHub App
-installation token) before relying on it. No release credential is ever exposed to a pull request
-from a fork.
+The release commit and the release tag are pushed with a **repository-scoped deploy key**, not
+with the workflow token. The key is stored in the `RELEASE_DEPLOY_KEY` secret; the GitHub Release
+itself is created with the workflow token (`contents: write`), and the dry run gets a read-only
+token and no secret at all.
+
+The workflow token cannot push the release commit, and that is not a matter of permissions:
+
+* `main` is protected by the required `CI gate` status check. GitHub does not run workflows for
+  pushes that were made with `GITHUB_TOKEN`, so the release commit would never carry that
+  check, and every push would be rejected with `Required status check "CI gate" is expected`.
+  A commit pushed to a protected branch can only satisfy a required check that was reported for
+  that branch, and the release commit does not exist on `main` before the push.
+* A tag pushed with `GITHUB_TOKEN` does not trigger other workflows, so tag-triggered workflows
+  would silently never run.
+
+A deploy key solves both: it is write-only for this repository, it is allowed to push to the
+protected `main`, and a push with it triggers workflows. The release commit therefore gets its
+own CI run (the `CI gate` is reported for it after the push), and the pushed tag can start
+tag-triggered workflows.
+
+This is a deliberate deviation from the reference implementation and from a plain
+`GITHUB_TOKEN` release, and it is recorded in
+[ADR 0003](adr/0003-jitpack-semantic-release.md). Two properties keep the deviation small:
+
+* the key cannot read anything, cannot reach the API and cannot touch any other repository, so
+  it is strictly weaker than a personal access token or a GitHub App installation token;
+* the release still *depends* on the required gate: the release job runs only after the `CI gate`
+  aggregate check succeeded for the commit it releases, and it verifies that state again right
+  before `semantic-release` runs. The bypass affects the single push of the release commit, not
+  the decision to release.
+
+No release credential is ever exposed to a pull request, in particular not to a pull request
+from a fork: the release job exists only for a push to `main` and the manual path is a dry run
+that needs no credential.
+
+#### Provisioning and rotating the credential
+
+The deploy key of the repository is a pair of SSH keys. The public key is registered as a
+deploy key with write access, the private key is stored as the `RELEASE_DEPLOY_KEY` secret:
+
+```bash
+ssh-keygen -t ed25519 -C release-deploy-key -f ./release-deploy-key
+gh api repos/gazon1/sync-engine/keys -X POST \
+  -f title="release-deploy-key" \
+  -f key="$(cat ./release-deploy-key.pub)" \
+  -F read_only=false
+gh secret set RELEASE_DEPLOY_KEY < ./release-deploy-key
+```
+
+The private key never leaves the secret store. To rotate it, register a new deploy key, update
+the secret, and delete the old deploy key:
+
+```bash
+gh secret set RELEASE_DEPLOY_KEY < ./new-release-deploy-key
+gh api repos/gazon1/sync-engine/keys --jq '.[] | select(.title == "release-deploy-key") | .id' \
+  | xargs -I{} gh api repos/gazon1/sync-engine/keys/{} -X DELETE
+```
+
+If the secret is missing, the release fails closed with an explicit error instead of publishing
+half a release.
 
 ## Version policy
 
@@ -269,6 +324,8 @@ To recover manually:
 
 | Symptom | Cause | Action |
 | --- | --- | --- |
+| `the RELEASE_DEPLOY_KEY secret is missing` | the release credential was not provisioned or was deleted | provision the deploy key as described in "Release credential" |
+| `Required status check "CI gate" is expected` | the release commit was pushed with the workflow token, which can never satisfy a required check of the protected branch | make sure the release job pushes with the deploy key; a `GITHUB_TOKEN` push cannot land on the protected `main` |
 | `the migration baseline tag v0.1.0 is missing` | the baseline tag was not pushed | create it as described above |
 | `origin/main ... is neither the verified commit ... nor a single release commit` | `main` moved while the release was in flight, or an unrelated commit was pushed | rerun the pipeline on the new tip; the release of the old commit is intentionally dropped |
 | `release commit ... names version X but its gradle.properties version is Y` | the release commit was edited by hand | fix the commit or reset `main` to the verified CI commit and rerun |
