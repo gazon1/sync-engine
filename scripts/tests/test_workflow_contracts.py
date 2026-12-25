@@ -377,6 +377,86 @@ class PublishRollbackTest(unittest.TestCase):
 
         self.assertEqual({}, self.tree(), "the interrupted publication left a workflow behind")
 
+    def test_a_failed_chmod_leaves_no_temporary_file_behind(self) -> None:
+        existing = self.committed("a.yml", body="old:\n", mode=0o640)
+        self.source("a.yml", body="new:\n")
+        self.source("b.yml")
+        real = os.chmod
+
+        def chmod(path, mode, **options):
+            if str(path).endswith(".yml.tmp"):
+                raise OSError("the injected failure of the chmod")
+            real(path, mode, **options)
+
+        with mock.patch.object(os, "chmod", side_effect=chmod):
+            with self.assertRaises(self.generator.GeneratorError):
+                self.generator.publish(self.generated)
+
+        self.assertEqual(
+            {"a.yml"},
+            {path.name for path in self.workflows.iterdir()},
+            "the failed preparation left a file behind",
+        )
+        self.assertIn("old:", existing.read_text(encoding="utf-8"))
+        self.assertEqual(0o640, existing.stat().st_mode & 0o777)
+
+    def test_a_failed_write_leaves_no_temporary_file_behind(self) -> None:
+        self.source("a.yml")
+        self.source("b.yml")
+        real = os.fdopen
+        streams = []
+
+        class FailingStream:
+            """A stream that fails on the write and counts its own closes."""
+
+            def __init__(self, stream):
+                self.stream = stream
+                self.closes = 0
+
+            def write(self, payload):
+                raise OSError("the injected failure of the write")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exception):
+                self.close()
+                return False
+
+            def close(self):
+                self.closes += 1
+                self.stream.close()
+
+        def fdopen(handle, *arguments, **options):
+            stream = FailingStream(real(handle, *arguments, **options))
+            streams.append(stream)
+            return stream
+
+        with mock.patch.object(os, "fdopen", side_effect=fdopen):
+            with self.assertRaises(self.generator.GeneratorError):
+                self.generator.publish(self.generated)
+
+        self.assertEqual({}, self.tree(), "the failed write left a file behind")
+        self.assertEqual(1, len(streams))
+        self.assertEqual(1, streams[0].closes, "the stream was not closed exactly once")
+
+    def test_a_failed_stream_creation_closes_the_descriptor(self) -> None:
+        self.source("a.yml")
+        handles = []
+
+        def fdopen(handle, *arguments, **options):
+            handles.append(handle)
+            raise OSError("the injected failure of the stream creation")
+
+        with mock.patch.object(os, "fdopen", side_effect=fdopen):
+            with self.assertRaises(self.generator.GeneratorError):
+                self.generator.publish(self.generated)
+
+        self.assertEqual(1, len(handles))
+        with self.assertRaises(OSError):
+            os.fstat(handles[0])
+        self.assertEqual({}, self.tree(), "the failed preparation left a file behind")
+
     def test_a_successful_publication_creates_the_expected_workflows(self) -> None:
         stale = self.committed("stale.yml", body="stale:\n")
         self.committed("a.yml", body="old:\n")

@@ -161,10 +161,22 @@ def publish(generated: Path) -> list[str]:
                     written.append(name)
                 continue
             handle, temporary = tempfile.mkstemp(dir=WORKFLOWS_DIR, suffix=".yml.tmp")
-            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            # The temporary file is registered for the cleanup before it is
+            # written: a failure of the write or of the permissions would
+            # otherwise leave a file behind that the rollback knows nothing
+            # about, and that no workflow source declares.
+            staged.append((Path(temporary), destination))
+            try:
+                stream = os.fdopen(handle, "w", encoding="utf-8")
+            except BaseException:
+                # The stream takes the ownership of the descriptor only when it
+                # is created: a failure of the creation leaves it open.
+                with contextlib.suppress(OSError):
+                    os.close(handle)
+                raise
+            with stream:
                 stream.write(payload)
             os.chmod(temporary, 0o644)
-            staged.append((Path(temporary), destination))
 
         for path in removals:
             path.unlink()
