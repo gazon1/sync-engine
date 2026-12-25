@@ -52,7 +52,9 @@ The release policy is tested like any other behaviour of this repository:
 * `commitlint` checks the commit messages of the push (and the pull request title) against the
   Conventional Commits rules that `semantic-release` uses to calculate a version; the
   configuration is `commitlint.config.js`, which ignores the merge commits and the placeholder
-  messages of the branch automation, because those carry no Conventional Commits type;
+  messages of the branch automation, because those carry no Conventional Commits type. The
+  length of the header is not limited: the `header-max-length` rule of the preset is the only
+  rule that is switched off, so a pull request title may state the whole subject of the change;
 * `scripts/test-release-policy.sh` runs `scripts/tests/test-release-policy.cjs`, which asserts the
   release rules, the version synchronization, the changelog decision, the guarded workflow, the
   release state machine and an end-to-end `semantic-release` run against a temporary local Git
