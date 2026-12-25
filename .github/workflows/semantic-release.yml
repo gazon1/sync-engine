@@ -142,6 +142,17 @@ jobs:
           git config --local core.sshCommand "ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
           git remote set-url origin "git@github.com:${{ github.repository }}.git"
           git remote -v
+      # The release pushes with the deploy key, and semantic-release uses the repository URL
+      # of this configuration. A broken credential must fail here, with an actionable
+      # message, instead of failing later as a rejected push of the protected branch.
+      - name: Verify that the release credential can push
+        run: |
+          set -euo pipefail
+          if ! git push --dry-run --no-verify -- origin "HEAD:refs/heads/release-credential-check"; then
+            echo "::error::the release deploy key cannot push to this repository; see docs/releasing.md, 'Release credential'"
+            exit 1
+          fi
+          echo "the release credential can push to this repository"
       - name: Require the migration baseline tag
         run: |
           set -euo pipefail

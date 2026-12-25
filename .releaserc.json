@@ -1,5 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/semantic-release.json",
+  "repositoryUrl": "git@github.com:gazon1/sync-engine.git",
   "branches": [
     "main"
   ],

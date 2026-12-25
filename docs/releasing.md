@@ -176,6 +176,12 @@ protected `main`, and a push with it triggers workflows. The release commit ther
 own CI run (the `CI gate` is reported for it after the push), and the pushed tag can start
 tag-triggered workflows.
 
+The release configuration pins the SSH URL of the repository (`repositoryUrl` in
+`.releaserc.json`), because `semantic-release` would otherwise take the HTTPS URL of
+`package.json` and replace it with an HTTPS URL that carries the workflow token. The workflow
+verifies that the deploy key can push before the release starts, so a broken credential fails
+with an actionable message instead of a rejected push of the protected branch.
+
 This is a deliberate deviation from the reference implementation and from a plain
 `GITHUB_TOKEN` release, and it is recorded in
 [ADR 0003](adr/0003-jitpack-semantic-release.md). Two properties keep the deviation small:

@@ -95,6 +95,9 @@ function createReleaseFixture() {
         const name = Array.isArray(entry) ? entry[0] : entry;
         return name !== "@semantic-release/github";
     });
+    // The release configuration pushes with the deploy key of the repository, so the
+    // scenario runs against the local bare remote instead.
+    config.repositoryUrl = origin;
     fs.writeFileSync(path.join(work, ".releaserc.json"), JSON.stringify(config, null, 2));
     const gitPlugin = pluginConfig(config, "@semantic-release/git");
     for (const file of gitPlugin.assets) {
@@ -213,6 +216,9 @@ async function main() {
         const config = loadReleaserc();
         assert.deepEqual(config.branches, ["main"]);
         assert.equal(config.tagFormat, "v${version}");
+        // The release pushes with the deploy key of the repository, so the release uses the
+        // SSH URL of the repository and not an HTTPS URL with a token in it.
+        assert.equal(config.repositoryUrl, "git@github.com:gazon1/sync-engine.git");
         const analyzer = pluginConfig(config, "@semantic-release/commit-analyzer");
         assert.equal(analyzer.preset, "angular");
         assert.deepEqual(analyzer.releaseRules, [
@@ -361,6 +367,8 @@ async function main() {
             publication,
             /git remote set-url origin "git@github\.com:\$\{\{ github\.repository \}\}\.git"/
         );
+        // A broken credential fails with an actionable message before the release starts.
+        assert.match(publication, /git push --dry-run --no-verify -- origin/);
         // No workflow credential may remain able to push the release.
         assert.match(publication, /persist-credentials: false/);
         assert.match(publication, /extraheader/);
