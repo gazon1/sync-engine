@@ -88,7 +88,15 @@ public data class SyncEvent(
     }
 }
 
-/** Opaque pull cursor. Absence of a cursor is represented by null, not a blank value. */
+/**
+ * Opaque pull cursor. Absence of a cursor is represented by null, not a blank value.
+ *
+ * A null cursor has two distinct meanings, and they never overlap:
+ * - as the REQUEST cursor it means the adapter has no stored cursor for the scope,
+ *   which is the adapter's authoritative initial position and never an error;
+ * - as a page's `nextCursor` it means the page advances nothing. It never means
+ *   "initial position" and never means "no stored cursor".
+ */
 @Serializable
 public data class SyncCursor(
     val value: String,
@@ -98,7 +106,15 @@ public data class SyncCursor(
     }
 }
 
-/** One bounded pull page. [nextCursor] is used only after the page is safely committed. */
+/**
+ * One bounded pull page. [nextCursor] is used only after the page is safely committed.
+ *
+ * The valid combinations are: an empty terminal page (`hasMore == false`) with a null
+ * or repeated cursor advances nothing; an empty page with an advancing cursor commits
+ * that cursor; `hasMore == true` requires a non-null advancing cursor; a page with
+ * events requires an advancing cursor regardless of `hasMore`. A null or repeated
+ * cursor where the page claims more to come is a protocol error, not a no-op.
+ */
 @Serializable
 public data class PullPage(
     val events: List<SyncEvent>,

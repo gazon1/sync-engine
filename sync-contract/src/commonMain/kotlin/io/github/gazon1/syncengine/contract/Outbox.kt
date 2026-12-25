@@ -28,10 +28,11 @@ public data class SyncOutboxRecord(
  * persistence adapter can store the exact pending state and promote it to
  * confirmed on an accepted response without re-deriving it.
  * [inFlightPatchId] is the exact marker for the patch currently sent but not
- * yet settled. Settlement must match the original shadow scope, the outbox
- * record's document identity and this marker exactly; a missing shadow/record
- * or absent/different marker cannot match, so an older response cannot confirm
- * or clear a newer marker.
+ * yet settled: it is the patch id of that patch, and it is the marker the engine
+ * submits for it (`SyncInFlightMarker(patchId)`). Settlement must match the
+ * original shadow scope, the outbox record's document identity and this marker
+ * exactly; a missing shadow/record or absent/different marker cannot match, so
+ * an older response cannot confirm or clear a newer marker.
  */
 @Serializable
 public data class SyncShadowRecord(

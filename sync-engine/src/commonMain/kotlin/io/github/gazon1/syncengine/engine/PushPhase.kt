@@ -9,6 +9,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
@@ -134,7 +135,13 @@ public class PushPhase(
         recordScopes: Map<String, SyncScope>,
     ): PushSummary {
         val patchIds = claimed.map { it.patch.patchId }
-        val expectedMarkers = patchIds.associateWith { it }
+        // Key: the claimed patch's stable operation identity. Value: the exact
+        // in-flight marker the shadow of that patch must carry for a settlement
+        // to match. The marker of a claimed patch is always that patch's id,
+        // matching the guard Sing's shadow update compares
+        // (in_flight_patch_id = :patchId); the adapter stores the same patch id
+        // in the shadow's in-flight marker.
+        val expectedMarkers = patchIds.associateWith { SyncInFlightMarker(it) }
 
         if (!cursorStore.isLeaseCurrent(scope, lease)) {
             return PushSummary(claimed.size, 0, 0, 0, 0)
@@ -222,7 +229,7 @@ public class PushPhase(
             storage.settlePushOutcomes(
                 scope = scope,
                 outcomes = settleable,
-                expectedInFlightPatchIds = expectedMarkers,
+                expectedInFlightMarkers = expectedMarkers,
                 recordScopes = recordScopes,
                 lease = lease,
             )

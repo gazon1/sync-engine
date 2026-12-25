@@ -62,6 +62,14 @@ public data class PullResult(
  * applier must be idempotent. [SyncEventApplier] applies each event while atomically
  * validating the captured scope incarnation lease in its own transaction; commit
  * validates the same captured lease.
+ *
+ * Cursor handling: the request cursor is null only when the adapter has no stored
+ * cursor (the adapter's authoritative initial position, never an error). A page's
+ * `nextCursor` is null only when the page advances nothing; `hasMore == true` or a
+ * page with events requires an advancing cursor, and a null or repeated cursor in
+ * those cases holds the cursor instead of re-requesting the same page. Reaching the
+ * page bound with more pages remaining holds the safely committed prefix and is
+ * never reported as a committed cycle.
  */
 public class PullPhase(
     private val transport: SyncTransport,
