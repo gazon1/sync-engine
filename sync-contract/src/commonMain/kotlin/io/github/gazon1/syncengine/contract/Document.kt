@@ -146,10 +146,14 @@ private val CANONICAL_DECIMAL: Regex =
     Regex("-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
 
 /**
- * Validates canonical JSON-style decimal text without converting it. Accepts
- * an optional sign, integer part (no leading zeros except a single zero),
- * optional fraction and optional exponent. This deliberately does not parse
- * to Double/BigDecimal so precision is never lost.
+ * Validates canonical decimal text without converting it. The whole string must
+ * match `-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`: optional minus
+ * sign only, integer part either a single `0` or a non-zero digit followed by
+ * digits, optional fraction with at least one digit, and optional exponent
+ * `e`/`E` with optional sign and at least one digit. No leading/trailing
+ * whitespace, plus sign, leading-zero integer, bare dot, underscore, non-finite
+ * text or trailing junk is accepted. The raw text is preserved exactly and is
+ * never parsed or normalized through Double/Float/BigDecimal/BigInteger.
  */
 private fun isCanonicalDecimal(raw: String): Boolean =
     raw.isNotBlank() && CANONICAL_DECIMAL.matches(raw)

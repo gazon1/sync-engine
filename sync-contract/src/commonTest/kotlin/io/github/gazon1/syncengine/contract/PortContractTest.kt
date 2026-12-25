@@ -3,6 +3,7 @@ package io.github.gazon1.syncengine.contract
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -97,6 +98,62 @@ class PortContractTest {
             assertSame(firstLease, applier.lastLease)
             assertEquals(2, applier.applyCalls.size)
         }
+
+    @Test
+    fun diagnosticEventValidatesCorrelationDurationAndReasonCode() {
+        val event =
+            SyncDiagnosticEvent(
+                cycleId = "cycle-1",
+                operationId = "op-1",
+                stage = SyncDiagnosticStage.CYCLE,
+                outcome = SyncDiagnosticOutcome.SUCCEEDED,
+                durationNanos = 5L,
+                reasonCode = "ok",
+            )
+        assertEquals("cycle-1", event.cycleId)
+        assertEquals("op-1", event.operationId)
+        assertEquals(SyncDiagnosticStage.CYCLE, event.stage)
+        assertEquals(SyncDiagnosticOutcome.SUCCEEDED, event.outcome)
+        assertEquals(5L, event.durationNanos)
+        assertEquals("ok", event.reasonCode)
+
+        val minimal =
+            SyncDiagnosticEvent(
+                cycleId = null,
+                operationId = null,
+                stage = SyncDiagnosticStage.SCOPE,
+                outcome = SyncDiagnosticOutcome.SKIPPED,
+            )
+        assertNull(minimal.cycleId)
+        assertNull(minimal.operationId)
+        assertNull(minimal.durationNanos)
+        assertNull(minimal.reasonCode)
+
+        assertFailsWith<IllegalArgumentException> {
+            SyncDiagnosticEvent(" ", null, SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.FAILED)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDiagnosticEvent(null, " ", SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.FAILED)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDiagnosticEvent(
+                null,
+                null,
+                SyncDiagnosticStage.PUSH,
+                SyncDiagnosticOutcome.FAILED,
+                durationNanos = -1L,
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            SyncDiagnosticEvent(
+                null,
+                null,
+                SyncDiagnosticStage.PUSH,
+                SyncDiagnosticOutcome.FAILED,
+                reasonCode = " ",
+            )
+        }
+    }
 
     @Test
     fun unsafeApplyOutcomesAreDistinctAndCarryReasonCodes() {

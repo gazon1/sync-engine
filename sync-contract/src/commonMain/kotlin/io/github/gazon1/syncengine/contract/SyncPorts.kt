@@ -63,7 +63,8 @@ public interface SyncStorage {
      * followed by pending same-owner account-scope records in one combined
      * batch bounded by [limit]. Records of other owners and non-account
      * profiles of the same owner must never be included. Every returned record
-     * retains its original [SyncOutboxRecord.scope].
+     * retains its original [SyncOutboxRecord.scope], and returned patch ids
+     * must uniquely identify one outbox record across the mixed batch.
      */
     public suspend fun claimOutbox(
         scope: SyncScope,
@@ -82,12 +83,16 @@ public interface SyncStorage {
      * it is stale; an invalid or incomplete [recordScopes] mapping is likewise
      * rejected before any mutation.
      *
-     * For each outcome the adapter applies the mutation to the outbox/shadow of
-     * [recordScopes][patchId], preserving that scope for retries, and compares
-     * the current in-flight marker of the relevant shadow against
-     * [expectedInFlightPatchIds] (keyed by patch id) before changing confirmed
-     * state, so a stale response cannot confirm or clear a newer in-flight
-     * patch.
+     * For each outcome the adapter identifies the shadow by the original
+     * [recordScopes][patchId] scope and the documentType/documentId of the
+     * matching outbox record, then compares its in-flight marker against
+     * [expectedInFlightPatchIds][patchId], which is the exact marker expected
+     * for that patch (currently its submitted patch id). The outbox record,
+     * shadow and expected marker must all exist and equal the shadow's
+     * in-flight marker exactly; missing or mismatched state skips that outcome
+     * without changing shadow, outbox, attempt, retry or dead-letter state.
+     * Patch ids must uniquely identify one claimed outbox record within a
+     * mixed batch.
      */
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
@@ -122,8 +127,27 @@ public interface SyncStorage {
      * Stores [record] in the dead-letter set for its original [record.scope]
      * while atomically verifying [lease] is still live for the active push
      * cycle [scope] and that [record.scope] is [scope] or the same owner's
-     * account scope. Returns `true` when shelved; returns `false` without
-     * mutating anything when [lease] is no longer live for the active cycle.
+     * account scope.
+     *
+     * For outbound kinds ([DeadLetterKind.RETRY_BUDGET_EXHAUSTED] and
+     * [DeadLetterKind.TERMINAL_OUTBOUND_REJECTION]) the adapter must also
+     * atomically find the outbox record by [SyncDeadLetterRecord.operationId],
+     * verify its scope equals [record.scope], locate the shadow by the outbox
+     * record's documentType/documentId and require
+     * `shadow.inFlightPatchId == record.operationId`. Only when all checks
+     * match may it store the dead letter, remove the outbox record, clear the
+     * in-flight marker and release the claim. When the outbox record, shadow
+     * or marker is missing or mismatched the call returns `false` without
+     * mutating anything.
+     *
+     * For [DeadLetterKind.UNREADABLE_INBOUND] the adapter stores the dead
+     * letter keyed by the inbound event id and must not look up or remove an
+     * outbound outbox record, modify a shadow or touch outbound claims; the
+     * two identifier spaces are unrelated.
+     *
+     * Returns `true` when shelved; returns `false` without mutating anything
+     * when [lease] is no longer live for the active cycle or when the outbound
+     * compare-before-shelve guard does not match.
      */
     public suspend fun shelve(
         scope: SyncScope,
@@ -167,7 +191,13 @@ public interface SyncEventApplier {
     ): ApplyOutcome
 }
 
-/** Receives typed, non-sensitive diagnostics. Implementations must not block on I/O. */
+/**
+ * Receives typed, non-sensitive diagnostics without blocking on I/O.
+ * `record` is observational: ordinary [Exception]s thrown by an observer are
+ * isolated by the engine and cannot change sync results or mask transport,
+ * storage, settlement or cancellation failures; fatal [Error]s are not
+ * suppressed. Observer calls must not recursively trigger sync work.
+ */
 public interface SyncDiagnostics {
     public fun record(event: SyncDiagnosticEvent)
 }

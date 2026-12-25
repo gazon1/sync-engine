@@ -2,7 +2,12 @@ package io.github.gazon1.syncengine.contract
 
 import kotlinx.serialization.Serializable
 
-/** A claimed/queued outbound patch record. */
+/**
+ * A claimed/queued outbound patch record. [scope] is the record's original
+ * persistence partition and must survive claim, settlement, retry, dead-letter
+ * and release unchanged. [patch.patchId] is the stable operation identity and
+ * must uniquely identify this outbox record within a mixed push batch.
+ */
 @Serializable
 public data class SyncOutboxRecord(
     val scope: SyncScope,
@@ -22,8 +27,11 @@ public data class SyncOutboxRecord(
  * is the pending document the queued patch would produce, carried so the
  * persistence adapter can store the exact pending state and promote it to
  * confirmed on an accepted response without re-deriving it.
- * [inFlightPatchId] is the marker for the patch currently sent but not yet
- * settled; an older response must not confirm or clear a newer marker.
+ * [inFlightPatchId] is the exact marker for the patch currently sent but not
+ * yet settled. Settlement must match the original shadow scope, the outbox
+ * record's document identity and this marker exactly; a missing shadow/record
+ * or absent/different marker cannot match, so an older response cannot confirm
+ * or clear a newer marker.
  */
 @Serializable
 public data class SyncShadowRecord(

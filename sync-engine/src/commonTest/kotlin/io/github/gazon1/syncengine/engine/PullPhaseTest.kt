@@ -7,10 +7,12 @@ import io.github.gazon1.syncengine.contract.SyncCursor
 import io.github.gazon1.syncengine.contract.SyncEventKind
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PullPhaseTest {
@@ -90,6 +92,136 @@ class PullPhaseTest {
                     .single()
                     .event.payload,
             )
+        }
+
+    @Test
+    fun fetchFailureBeforeFirstCommitReturnsFailedAndKeepsCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullException = RuntimeException("first fetch failed")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals("pull-failure", result.reasonCode)
+            assertEquals(0, result.received)
+            assertEquals(0, result.applied)
+            assertEquals(1, result.pages)
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertTrue(applier.calls.isEmpty())
+        }
+
+    @Test
+    fun fetchFailureAfterOneCommitReturnsHeldAndKeepsCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            var fetchCount = 0
+            transport.onPull = { _, _ ->
+                fetchCount++
+                if (fetchCount == 2) {
+                    transport.pullException = RuntimeException("second fetch failed")
+                }
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("pull-failure", result.reasonCode)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(2, result.pages)
+            assertEquals(2, transport.pullCalls.size)
+            assertEquals(listOf("c0", "c1"), transport.pullCalls.map { it.first!!.value })
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchFailureAfterMultipleCommitsReturnsHeldAndKeepsLastCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            transport.pullPages.add(page(testEvent("e2"), next = "c2", hasMore = true))
+            var fetchCount = 0
+            transport.onPull = { _, _ ->
+                fetchCount++
+                if (fetchCount == 3) {
+                    transport.pullException = RuntimeException("third fetch failed")
+                }
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("pull-failure", result.reasonCode)
+            assertEquals(2, result.received)
+            assertEquals(2, result.applied)
+            assertEquals(3, result.pages)
+            assertEquals(3, transport.pullCalls.size)
+            assertEquals(
+                listOf("c0", "c1", "c2"),
+                transport.pullCalls.map { it.first!!.value },
+            )
+            assertEquals(2, store.commitCount)
+            assertEquals(SyncCursor("c2"), store.committed)
+            assertEquals(listOf("e1", "e2"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchFailureWithStaleLeaseAfterCommitReturnsScopeGone() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = true))
+            var fetchCount = 0
+            transport.onPull = { _, _ ->
+                fetchCount++
+                if (fetchCount == 2) {
+                    store.liveLease = lease2
+                    transport.pullException = RuntimeException("fetch failed after scope switch")
+                }
+            }
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals("scope-gone", result.reasonCode)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(2, result.pages)
+            assertEquals(2, transport.pullCalls.size)
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun fetchCancellationIsRethrownWithoutCommit() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullException = CancellationException("cancelled fetch")
+
+            assertFailsWith<CancellationException> {
+                phase(transport, store, applier).run(testScope)
+            }
+
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+            assertTrue(applier.calls.isEmpty())
         }
 
     @Test
@@ -191,6 +323,45 @@ class PullPhaseTest {
         }
 
     @Test
+    fun commitFailureWithLeaseMessageWhileLeaseCurrentReturnsHeldAndKeepsCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+            store.commitThrows = RuntimeException("lease write failed")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("commit-failure", result.reasonCode)
+            assertEquals(1, result.applied)
+            assertEquals(1, store.commitCount)
+            assertEquals(0, store.staleRejections)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
+    fun commitFailureAfterIncarnationChangeReturnsScopeGoneAndKeepsCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+            applier.onApply = { store.liveLease = lease2 }
+            store.commitThrows = RuntimeException("storage write failed")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals("commit-failure", result.reasonCode)
+            assertEquals(1, result.applied)
+            assertEquals(1, store.commitCount)
+            assertEquals(0, store.staleRejections)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
     fun noLiveLeaseAtCaptureReturnsScopeGone() =
         runTest {
             val transport = InMemoryTransport()
@@ -237,7 +408,7 @@ class PullPhaseTest {
         }
 
     @Test
-    fun hasMoreWithoutNextCursorFailsWithoutApplyingCommittingOrRefetching() =
+    fun hasMoreWithoutNextCursorHoldsWithoutApplyingCommittingOrRefetching() =
         runTest {
             val transport = InMemoryTransport()
             val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
@@ -246,7 +417,7 @@ class PullPhaseTest {
 
             val result = phase(transport, store, applier).run(testScope)
 
-            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals(PullStatus.HELD, result.status)
             assertEquals("invalid-page:has-more-without-next-cursor", result.reasonCode)
             assertEquals(0, result.applied)
             assertEquals(1, result.pages)
@@ -264,7 +435,7 @@ class PullPhaseTest {
         }
 
     @Test
-    fun finalPageWithEventsWithoutNextCursorFailsWithoutApplyingOrCommitting() =
+    fun finalPageWithEventsWithoutNextCursorHoldsWithoutApplyingOrCommitting() =
         runTest {
             val transport = InMemoryTransport()
             val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
@@ -273,7 +444,7 @@ class PullPhaseTest {
 
             val result = phase(transport, store, applier).run(testScope)
 
-            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals(PullStatus.HELD, result.status)
             assertEquals("invalid-page:events-without-next-cursor", result.reasonCode)
             assertEquals(1, result.received)
             assertEquals(0, result.applied)
@@ -384,6 +555,48 @@ class PullPhaseTest {
             assertEquals(1, store.commitCount)
             assertEquals(SyncCursor("c1"), store.committed)
             assertEquals(1, transport.pullCalls.size)
+        }
+
+    @Test
+    fun emptyPageWithHasMoreAndAdvancingCursorFetchesNextPage() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(next = "c1", hasMore = true))
+            transport.pullPages.add(page(testEvent("e1"), next = "c2", hasMore = false))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, result.status)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(2, result.pages)
+            assertEquals(listOf("c0", "c1"), transport.pullCalls.map { it.first!!.value })
+            assertEquals(2, store.commitCount)
+            assertEquals(SyncCursor("c2"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun emptyPageWithHasMoreAndMaxPagesReachedHoldsCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(next = "c1", hasMore = true))
+
+            val result = phase(transport, store, applier, maxPages = 1).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("page-limit-reached", result.reasonCode)
+            assertEquals(0, result.received)
+            assertEquals(0, result.applied)
+            assertEquals(1, result.pages)
+            assertTrue(applier.calls.isEmpty())
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
         }
 
     @Test
@@ -617,5 +830,75 @@ class PullPhaseTest {
                 listOf(lease1, lease2),
                 applier.calls.map { it.lease },
             )
+        }
+
+    @Test
+    fun corruptInboundEventWithIdMatchingOutboundPatchDoesNotRemoveOutbox() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1"))
+            storage.seedShadow(shadowRecord(inFlightPatchId = "P1"))
+            storage.claimed.add("P1")
+            val applier = InMemoryApplier()
+            applier.behavior = { _, _, event ->
+                if (event.eventId == "P1") {
+                    ApplyOutcome.Corrupt("undecodable")
+                } else {
+                    ApplyOutcome.Applied
+                }
+            }
+            transport.pullPages.add(page(testEvent("P1"), next = "c1"))
+
+            val result = phase(transport, store, applier, storage).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            val dead = storage.deadLetters.single()
+            assertEquals(DeadLetterKind.UNREADABLE_INBOUND, dead.kind)
+            assertEquals("P1", dead.operationId)
+            assertTrue("P1" in storage.outbox)
+            assertEquals(0, storage.outbox["P1"]!!.attempt)
+            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
+            assertEquals("P1", shadow.inFlightPatchId)
+            assertEquals(1L, shadow.confirmedVersion)
+            assertTrue("P1" in storage.claimed)
+        }
+
+    @Test
+    fun fetchExceptionReasonCodeOmitsSecretText() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier()
+            transport.pullException =
+                RuntimeException("secret-token=top-secret url=https://host?password=top-secret")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals("pull-failure", result.reasonCode)
+            assertFalse(result.reasonCode!!.contains("top-secret"))
+            assertEquals(0, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
+    fun commitExceptionReasonCodeOmitsSecretText() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+            store.commitThrows =
+                RuntimeException("secret-token=top-secret url=https://host?password=top-secret")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("commit-failure", result.reasonCode)
+            assertFalse(result.reasonCode!!.contains("top-secret"))
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c0"), store.committed)
         }
 }

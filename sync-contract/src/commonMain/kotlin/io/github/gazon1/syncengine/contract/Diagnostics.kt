@@ -1,10 +1,11 @@
 package io.github.gazon1.syncengine.contract
 
 /**
- * A typed, payload-free diagnostics event. It carries only correlation ids,
- * stage/outcome vocabulary, an optional elapsed duration and a stable reason
- * code. It must never contain credentials, raw document payloads or personal
- * data.
+ * A typed, payload-free diagnostics event. It carries only opaque correlation
+ * ids, stage/outcome vocabulary, an optional elapsed duration and a stable
+ * reason code. Correlation ids are scope-safe: they trace events within the
+ * in-process runtime and must never contain or encode owner/profile ids,
+ * credentials, document ids, raw document payloads or personal data.
  *
  * This is an in-process observability DTO, not a wire or persistence value, so
  * it is not part of the serializable contract.

@@ -11,11 +11,11 @@ Fetch -> Validate -> Apply -> Commit
 ```
 
 - Fetch obtains a bounded remote batch and continuation metadata; it does not mutate application state.
-- Validate checks scope, identity, ordering, version/precondition information and batch safety.
+- Validate is split by ownership: the contract validates structural values and identifiers, the transport adapter decodes wire data and binds the authenticated session, the engine enforces page structural invariants, cursor progress and safe progression, and the consumer `SyncEventApplier` owns application-specific validation, document supportability and business rules. No separate validator port is introduced.
 - Apply delegates each event to a consumer-provided event applier. App handlers own feature-specific writes and merge semantics.
-- Commit advances the durable cursor only after all events covered by it have safe outcomes.
+- Commit advances the durable cursor only after all events covered by it have safe outcomes; invalid pages, no-progress pages and page-limit exhaustion with more data are held rather than reported committed.
 
-Apply and cursor commit are separate operations. There is no page-wide transaction spanning arbitrary event handlers and cursor persistence. A crash after apply but before commit causes replay; event application must be idempotent. Both apply and commit validate the same scope-incarnation lease.
+Apply and cursor commit are separate operations. There is no page-wide transaction spanning arbitrary event handlers and cursor persistence. A crash after apply but before commit causes replay; event application must be idempotent. Both apply and commit validate the same captured scope-incarnation lease using value-based lease equality, never exception text or reference identity.
 
 ## Production modules
 

@@ -9,6 +9,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncScopedPatch
@@ -17,6 +18,8 @@ import io.github.gazon1.syncengine.contract.SyncTransport
 import io.github.gazon1.syncengine.contract.WallClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Default maximum outbound attempts before a retryable failure is dead-lettered. */
@@ -72,22 +75,10 @@ public class PushPhase(
         lease: SyncScopeLease,
     ): PushSummary {
         val now = wallClock.nowEpochMillis()
-        val claimed =
-            storage.claimOutbox(
-                scope = scope,
-                limit = batchLimit,
-                nowEpochMillis = now,
-                includeSameOwnerAccountScope = true,
-                lease = lease,
-            )
-        if (claimed.isEmpty()) {
-            return PushSummary(0, 0, 0, 0, 0)
-        }
-
-        val patchIds = claimed.map { it.patch.patchId }
-        val expectedMarkers: Map<String, String> = patchIds.associateWith { it }
-        val recordScopes: Map<String, SyncScope> =
-            claimed.associate { it.patch.patchId to it.scope }
+        var claimed: List<SyncOutboxRecord> = emptyList()
+        var patchIds: List<String> = emptyList()
+        var expectedMarkers: Map<String, String> = emptyMap()
+        var recordScopes: Map<String, SyncScope> = emptyMap()
 
         var accepted = 0
         var retried = 0
@@ -95,6 +86,32 @@ public class PushPhase(
         var failure: Throwable? = null
 
         try {
+            currentCoroutineContext().ensureActive()
+            // Claiming mutates storage before the result reaches us. Holding the
+            // claim call in a NonCancellable block lets us capture the exact claimed
+            // records before cancellation is observed, so the enclosing finally can
+            // always release them under the same lease and original record scopes.
+            withContext(NonCancellable) {
+                val batch =
+                    storage.claimOutbox(
+                        scope = scope,
+                        limit = batchLimit,
+                        nowEpochMillis = now,
+                        includeSameOwnerAccountScope = true,
+                        lease = lease,
+                    )
+                if (batch.isNotEmpty()) {
+                    claimed = batch
+                    patchIds = batch.map { it.patch.patchId }
+                    expectedMarkers = patchIds.associateWith { it }
+                    recordScopes = batch.associate { it.patch.patchId to it.scope }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            if (claimed.isEmpty()) {
+                return PushSummary(0, 0, 0, 0, 0)
+            }
+
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
@@ -106,6 +123,7 @@ public class PushPhase(
                     patches = claimed.map { SyncScopedPatch(scope = it.scope, patch = it.patch) },
                     lease = lease,
                 )
+            currentCoroutineContext().ensureActive()
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
@@ -132,7 +150,6 @@ public class PushPhase(
                     }
 
                     is PushOutcome.TerminalRejected -> {
-                        deadLettered++
                         deadLetters +=
                             SyncDeadLetterRecord(
                                 scope = record.scope,
@@ -154,7 +171,6 @@ public class PushPhase(
                                 ?: (resolved as PushOutcome.DeliveryUnknown).reasonCode
                         val nextAttempt = record.attempt + 1
                         if (nextAttempt >= maxAttempts) {
-                            deadLettered++
                             deadLetters +=
                                 SyncDeadLetterRecord(
                                     scope = record.scope,
@@ -187,9 +203,15 @@ public class PushPhase(
                 }
             }
             for (deadLetter in deadLetters) {
-                if (!storage.shelve(scope, deadLetter, lease)) {
+                if (storage.shelve(scope, deadLetter, lease)) {
+                    deadLettered++
+                } else if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                    // The cycle's lease is gone; stop without further mutations.
                     return PushSummary(claimed.size, 0, 0, 0, 0)
                 }
+                // Lease is current: the dead letter was skipped because the outbox
+                // record, shadow or in-flight marker no longer matches this stale
+                // response. Continue with the remaining independent operations.
             }
 
             try {
@@ -217,30 +239,32 @@ public class PushPhase(
             failure = error
             throw error
         } finally {
-            // Claim cleanup must survive cancellation and must not lose work. Release
-            // is idempotent in the adapter: rows already settled, deferred or shelved
-            // are unaffected; rows still claimed go back to the queue.
-            var cleanupFailure: Throwable? = null
-            withContext(NonCancellable) {
-                try {
-                    storage.releaseClaims(
-                        scope = scope,
-                        recordScopes = recordScopes,
-                        lease = lease,
-                    )
-                } catch (error: Throwable) {
-                    cleanupFailure = error
-                }
-            }
-            val cleanup = cleanupFailure
-            if (cleanup != null) {
-                val primaryFailure = failure
-                if (primaryFailure != null) {
-                    if (primaryFailure !== cleanup) {
-                        primaryFailure.addSuppressed(cleanup)
+            if (claimed.isNotEmpty()) {
+                // Claim cleanup must survive cancellation and must not lose work. Release
+                // is idempotent in the adapter: rows already settled, deferred or shelved
+                // are unaffected; rows still claimed go back to the queue.
+                var cleanupFailure: Throwable? = null
+                withContext(NonCancellable) {
+                    try {
+                        storage.releaseClaims(
+                            scope = scope,
+                            recordScopes = recordScopes,
+                            lease = lease,
+                        )
+                    } catch (error: Throwable) {
+                        cleanupFailure = error
                     }
-                } else {
-                    throw cleanup
+                }
+                val cleanup = cleanupFailure
+                if (cleanup != null) {
+                    val primaryFailure = failure
+                    if (primaryFailure != null) {
+                        if (primaryFailure !== cleanup) {
+                            primaryFailure.addSuppressed(cleanup)
+                        }
+                    } else {
+                        throw cleanup
+                    }
                 }
             }
         }
@@ -263,7 +287,7 @@ public class PushPhase(
                 return patchIds.map {
                     PushOutcome.DeliveryUnknown(
                         it,
-                        "transport-failure:${e.message ?: e::class.simpleName}",
+                        "transport-failure",
                     )
                 }
             }
