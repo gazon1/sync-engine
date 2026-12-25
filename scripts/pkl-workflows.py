@@ -250,12 +250,31 @@ def _rollback(
 
     for path, (content, mode) in originals.items():
         try:
-            handle, temporary = tempfile.mkstemp(dir=WORKFLOWS_DIR, suffix=".restore.tmp")
+            handle, name = tempfile.mkstemp(dir=WORKFLOWS_DIR, suffix=".restore.tmp")
         except OSError as error:
             problems.append(f"{path.name}: {error}")
             continue
+        temporary = Path(name)
         try:
-            with os.fdopen(handle, "wb") as stream:
+            stream = os.fdopen(handle, "wb")
+        except BaseException as error:
+            # The stream takes the ownership of the descriptor only when it is
+            # created: a failure of the creation leaves the descriptor open, and
+            # the caller has to close it.
+            problems.append(f"{path.name}: {error}")
+            try:
+                os.close(handle)
+            except OSError as cleanup:
+                problems.append(f"{temporary.name}: {cleanup}")
+            try:
+                os.unlink(temporary)
+            except OSError as cleanup:
+                problems.append(f"{temporary.name}: {cleanup}")
+            if isinstance(error, (KeyboardInterrupt, SystemExit)):
+                raise
+            continue
+        try:
+            with stream:
                 stream.write(content)
             os.chmod(temporary, mode)
             os.replace(temporary, path)

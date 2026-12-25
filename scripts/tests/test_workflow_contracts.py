@@ -481,6 +481,84 @@ class PublishRollbackTest(unittest.TestCase):
         self.assertIs(publication, failure.exception.__cause__)
         self.assertEqual({"a.yml", "b.yml"}, {path.name for path in self.workflows.iterdir()})
 
+    def restoration_failure(self, close_fails: bool = False):
+        """Fail the publication and the stream creation of the restoration.
+
+        The descriptor of the temporary file of the restoration is recorded, so
+        the state of the descriptor can be checked after the publication.
+        """
+        self.committed("a.yml", body="old:\n")
+        self.source("a.yml", body="new:\n")
+        real_mkstemp = tempfile.mkstemp
+        real_fdopen = os.fdopen
+        real_close = os.close
+        handles = []
+        publication = OSError("the injected failure of the publication")
+
+        def mkstemp(*arguments, **options):
+            handle, path = real_mkstemp(*arguments, **options)
+            handles.append((handle, path))
+            return handle, path
+
+        def is_restoration(handle: int) -> bool:
+            return any(
+                recorded == handle and path.endswith(".restore.tmp")
+                for recorded, path in handles
+            )
+
+        def fdopen(handle, *arguments, **options):
+            if is_restoration(handle):
+                raise OSError("the injected failure of the stream creation")
+            return real_fdopen(handle, *arguments, **options)
+
+        def close(handle):
+            if close_fails and is_restoration(handle):
+                raise OSError("the injected failure of the closure")
+            real_close(handle)
+
+        def replace(source, destination) -> None:
+            raise publication
+
+        with mock.patch.object(tempfile, "mkstemp", side_effect=mkstemp):
+            with mock.patch.object(os, "fdopen", side_effect=fdopen):
+                with mock.patch.object(os, "close", side_effect=close):
+                    with mock.patch.object(os, "replace", side_effect=replace):
+                        with self.assertRaises(self.generator.GeneratorError) as failure:
+                            self.generator.publish(self.generated)
+
+        restorations = [
+            (handle, pathlib.Path(path))
+            for handle, path in handles
+            if path.endswith(".restore.tmp")
+        ]
+        self.assertEqual(1, len(restorations))
+        return failure.exception, restorations[0], publication
+
+    def test_a_failed_restoration_closes_the_descriptor(self) -> None:
+        error, (descriptor, temporary), publication = self.restoration_failure()
+
+        with self.assertRaises(OSError):
+            os.fstat(descriptor)
+        self.assertFalse(temporary.exists(), "the temporary file of the restoration is left behind")
+        message = str(error)
+        self.assertIn("did not restore the original state", message)
+        self.assertIn("a.yml", message)
+        self.assertIn("the injected failure of the stream creation", message)
+        self.assertIs(publication, error.__cause__)
+        self.assertEqual({"a.yml"}, {path.name for path in self.workflows.iterdir()})
+
+    def test_a_failed_closure_does_not_hide_the_restoration_error(self) -> None:
+        error, (descriptor, temporary), publication = self.restoration_failure(close_fails=True)
+
+        message = str(error)
+        self.assertIn("the injected failure of the stream creation", message)
+        self.assertIn("the injected failure of the closure", message)
+        self.assertIs(publication, error.__cause__)
+        self.assertFalse(temporary.exists(), "the temporary file of the restoration is left behind")
+        # The closure failed, so the descriptor is still open: the test closes it
+        # itself instead of leaving it to the process.
+        os.close(descriptor)
+
     def test_a_successful_publication_creates_the_expected_workflows(self) -> None:
         stale = self.committed("stale.yml", body="stale:\n")
         self.committed("a.yml", body="old:\n")
