@@ -14,12 +14,12 @@ These are design constraints, not optional preferences. Any change affecting one
 
 ## Identity and delivery
 
-8. Scope identifies a local persistence partition, not server authorization. Server identity comes from the authenticated transport session.
-9. Retry preserves stable operation identity.
+8. Scope identifies a local persistence partition, not server authorization. Server identity comes from the authenticated transport session. A push cycle may include pending same-owner account-scope records with active-profile records in one combined batch; other owners and non-account profiles are excluded, and each record's `SyncOutboxRecord.scope` remains authoritative and unchanged through claim, settlement, retry, dead-letter and release.
+9. Retry preserves stable operation identity and the record's original scope.
 10. Ambiguous delivery differs from definitive rejection; timeout after send is not proof of rejection.
-11. Partial batch results are per operation; batch success cannot hide individual failures.
+11. Partial batch results are per operation and independent across scopes; batch success or failure cannot hide individual failures or mix shadow, outbox, dead-letter or claim partitions.
 12. Missing, duplicate or unknown patch results are protocol failures, never success.
-13. A stale in-flight response cannot overwrite or confirm a newer local mutation.
+13. A stale in-flight response cannot overwrite or confirm a newer local mutation in any shadow scope.
 
 ## Transactions and ordering
 
@@ -27,7 +27,7 @@ These are design constraints, not optional preferences. Any change affecting one
 15. Enqueue plus shadow marker is one atomic storage operation.
 16. Ordered work stops at retry only when later work explicitly depends on it. No blanket stop-on-first-retry.
 17. Cancellation is not successful commit and must not lose claimed work.
-18. Old-incarnation work cannot mutate a recreated scope; outbox claim/release, dead-letter shelving and push settlement validate the captured lease atomically at storage, event application validates it atomically in the consumer event-applier transaction, and fetch and cursor commit reject stale leases.
+18. Old-incarnation work cannot mutate a recreated scope; outbox claim/release, dead-letter shelving and push settlement validate the captured lease atomically at storage for the active profile and included same-owner account scope, event application validates it atomically in the consumer event-applier transaction, and fetch and cursor commit reject stale leases. Stale release cannot clear claims of a new incarnation.
 
 ## Recovery and observability
 

@@ -957,6 +957,706 @@ class PushPhaseTest {
         }
 
     @Test
+    fun profileAndSameOwnerAccountScopeRecordsTravelTogetherInOneBatch() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.Accepted("A1", 20L),
+                    ),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(2, summary.accepted)
+            assertEquals(1, transport.pushCalls.size)
+            assertEquals(
+                listOf("P1", "A1"),
+                transport.pushCalls.single().map { it.patchId },
+            )
+            assertEquals(1, storage.settleCalls.size)
+            val expectedScopes = mapOf("P1" to testScope, "A1" to testAccountScope)
+            assertEquals(expectedScopes, storage.settleCalls.single().recordScopes)
+            assertEquals(expectedScopes, storage.releaseScopes.last())
+            assertTrue("P1" !in storage.outbox)
+            assertTrue("A1" !in storage.outbox)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals(null, profileShadow.inFlightPatchId)
+            assertEquals(10L, profileShadow.confirmedVersion)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals(null, accountShadow.inFlightPatchId)
+            assertEquals(20L, accountShadow.confirmedVersion)
+            assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "A1")) })
+        }
+
+    @Test
+    fun combinedBatchLimitAppliesAcrossProfileThenAccountScope() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", scope = testScope, docId = "doc-p1")
+            seedPending(storage, "P2", scope = testScope, docId = "doc-p2")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-a1")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.Accepted("P2", 20L),
+                    ),
+                )
+
+            val summary =
+                PushPhase(
+                    transport,
+                    storage,
+                    InMemoryCursorStore(liveLease = TestLease("inc-1")),
+                    MutableWallClock(),
+                    batchLimit = 2,
+                ).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(2, summary.accepted)
+            assertEquals(
+                listOf("P1", "P2"),
+                transport.pushCalls.single().map { it.patchId },
+            )
+            assertTrue("A1" in storage.outbox)
+            assertTrue("A1" !in storage.claimed)
+            assertEquals(
+                mapOf("P1" to testScope, "P2" to testScope),
+                storage.settleCalls.single().recordScopes,
+            )
+        }
+
+    @Test
+    fun otherOwnerAndOtherProfileRecordsAreExcludedFromProfileCycle() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            seedPending(
+                storage,
+                "X1",
+                scope = otherOwnerAccountScope,
+                docId = "doc-other-owner",
+            )
+            seedPending(
+                storage,
+                "P-other-profile",
+                scope = otherProfileSameOwnerScope,
+                docId = "doc-other-profile",
+            )
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.Accepted("A1", 20L),
+                    ),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(2, summary.accepted)
+            assertEquals(
+                listOf("P1", "A1"),
+                transport.pushCalls.single().map { it.patchId },
+            )
+            assertTrue("X1" in storage.outbox)
+            assertTrue("P-other-profile" in storage.outbox)
+            assertTrue("X1" !in storage.claimed)
+            assertTrue("P-other-profile" !in storage.claimed)
+            val otherOwnerShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        otherOwnerAccountScope,
+                        "Task",
+                        "doc-other-owner",
+                    ),
+                ]!!
+            assertEquals("X1", otherOwnerShadow.inFlightPatchId)
+            val otherProfileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        otherProfileSameOwnerScope,
+                        "Task",
+                        "doc-other-profile",
+                    ),
+                ]!!
+            assertEquals("P-other-profile", otherProfileShadow.inFlightPatchId)
+        }
+
+    @Test
+    fun acceptedAccountScopePatchUpdatesAccountShadowAndLeavesProfileShadowUntouched() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", scope = testScope, docId = "shared-doc")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "shared-doc")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.DeliveryUnknown("P1", "timeout"),
+                        PushOutcome.Accepted("A1", 20L),
+                    ),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(1, summary.accepted)
+            assertEquals(1, summary.retried)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "shared-doc",
+                    ),
+                ]!!
+            assertEquals("P1", profileShadow.inFlightPatchId)
+            assertEquals(1L, profileShadow.confirmedVersion)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "shared-doc")]!!
+            assertEquals(null, accountShadow.inFlightPatchId)
+            assertEquals(20L, accountShadow.confirmedVersion)
+            assertTrue("P1" in storage.outbox)
+            assertEquals(testScope, storage.outbox["P1"]!!.scope)
+            assertEquals(1, storage.outbox["P1"]!!.attempt)
+            assertTrue("A1" !in storage.outbox)
+        }
+
+    @Test
+    fun terminalRejectionForAccountScopePatchDeadLettersUnderOriginalScope() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(PushOutcome.TerminalRejected("A1", "too_old")),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(1, summary.deadLettered)
+            assertTrue(storage.settleCalls.isEmpty())
+            val dead = storage.deadLetters.single()
+            assertEquals("A1", dead.operationId)
+            assertEquals(testAccountScope, dead.scope)
+            assertEquals(DeadLetterKind.TERMINAL_OUTBOUND_REJECTION, dead.kind)
+            assertEquals("too_old", dead.reasonCode)
+            assertTrue("A1" !in storage.outbox)
+        }
+
+    @Test
+    fun retryBudgetExhaustionForAccountScopePatchDeadLettersUnderOriginalScope() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(
+                storage,
+                "A-exhausted",
+                scope = testAccountScope,
+                docId = "doc-account",
+                attempt = 2,
+            )
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(PushOutcome.RetryableFailure("A-exhausted", "busy")),
+                )
+
+            val summary = phase(storage, transport, maxAttempts = 3).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(0, summary.retried)
+            assertEquals(1, summary.deadLettered)
+            assertTrue(storage.settleCalls.isEmpty())
+            val dead = storage.deadLetters.single()
+            assertEquals("A-exhausted", dead.operationId)
+            assertEquals(testAccountScope, dead.scope)
+            assertEquals(DeadLetterKind.RETRY_BUDGET_EXHAUSTED, dead.kind)
+            assertEquals("busy", dead.reasonCode)
+            assertTrue("A-exhausted" !in storage.outbox)
+        }
+
+    @Test
+    fun retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.RetryableFailure("P1", "busy"),
+                        PushOutcome.DeliveryUnknown("A1", "timeout"),
+                    ),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(0, summary.accepted)
+            assertEquals(2, summary.retried)
+            assertEquals(0, summary.deadLettered)
+            assertEquals(1, storage.settleCalls.size)
+            assertEquals(
+                mapOf("P1" to testScope, "A1" to testAccountScope),
+                storage.settleCalls.single().recordScopes,
+            )
+            assertEquals(
+                listOf("P1", "A1"),
+                storage.settleCalls
+                    .single()
+                    .outcomes
+                    .map { it.patchId },
+            )
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertEquals(testScope, storage.outbox["P1"]!!.scope)
+            assertEquals(testAccountScope, storage.outbox["A1"]!!.scope)
+            assertEquals(1, storage.outbox["P1"]!!.attempt)
+            assertEquals(1, storage.outbox["A1"]!!.attempt)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals("P1", profileShadow.inFlightPatchId)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals("A1", accountShadow.inFlightPatchId)
+            assertTrue(storage.deadLetters.isEmpty())
+        }
+
+    @Test
+    fun mixedScopeDeliveryUnknownRetainsOriginalScopesForSafeRetry() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            transport.pushException = RuntimeException("timeout after send")
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.Accepted("A1", 20L),
+                    ),
+                )
+
+            val first = phase(storage, transport).run(testScope)
+
+            assertEquals(2, first.processed)
+            assertEquals(0, first.accepted)
+            assertEquals(2, first.retried)
+            assertEquals(0, first.deadLettered)
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertEquals(testScope, storage.outbox["P1"]!!.scope)
+            assertEquals(testAccountScope, storage.outbox["A1"]!!.scope)
+            assertEquals(1, storage.outbox["P1"]!!.attempt)
+            assertEquals(1, storage.outbox["A1"]!!.attempt)
+            assertTrue(storage.deadLetters.isEmpty())
+
+            transport.pushException = null
+            val second = phase(storage, transport).run(testScope)
+
+            assertEquals(2, second.processed)
+            assertEquals(2, second.accepted)
+            assertTrue("P1" !in storage.outbox)
+            assertTrue("A1" !in storage.outbox)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals(null, profileShadow.inFlightPatchId)
+            assertEquals(10L, profileShadow.confirmedVersion)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals(null, accountShadow.inFlightPatchId)
+            assertEquals(20L, accountShadow.confirmedVersion)
+            assertEquals(2, transport.pushCalls.size)
+        }
+
+    @Test
+    fun mixedBatchPartialOutcomesStayIsolatedAcrossProfileAndAccountScopes() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            seedPending(storage, "P-ok", scope = testScope, docId = "doc-p-ok")
+            seedPending(storage, "P-unknown", scope = testScope, docId = "doc-p-unknown")
+            seedPending(storage, "A-ok", scope = testAccountScope, docId = "doc-a-ok")
+            seedPending(
+                storage,
+                "A-retry",
+                scope = testAccountScope,
+                docId = "doc-a-retry",
+            )
+            seedPending(
+                storage,
+                "A-terminal",
+                scope = testAccountScope,
+                docId = "doc-a-terminal",
+            )
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P-ok", 10L),
+                        PushOutcome.Accepted("A-ok", 20L),
+                        PushOutcome.RetryableFailure("A-retry", "busy"),
+                        PushOutcome.DeliveryUnknown("P-unknown", "timeout"),
+                        PushOutcome.TerminalRejected("A-terminal", "too_old"),
+                    ),
+                )
+
+            val summary = phase(storage, transport).run(testScope)
+
+            assertEquals(5, summary.processed)
+            assertEquals(2, summary.accepted)
+            assertEquals(2, summary.retried)
+            assertEquals(1, summary.deadLettered)
+            assertEquals(
+                listOf("P-ok", "P-unknown", "A-ok", "A-retry", "A-terminal"),
+                transport.pushCalls.single().map { it.patchId },
+            )
+            assertEquals(
+                listOf("P-ok", "P-unknown", "A-ok", "A-retry"),
+                storage.settleCalls
+                    .single()
+                    .outcomes
+                    .map { it.patchId },
+            )
+            val expectedScopes =
+                mapOf(
+                    "P-ok" to testScope,
+                    "P-unknown" to testScope,
+                    "A-ok" to testAccountScope,
+                    "A-retry" to testAccountScope,
+                    "A-terminal" to testAccountScope,
+                )
+            assertEquals(expectedScopes, storage.settleCalls.single().recordScopes)
+            assertEquals(expectedScopes, storage.releaseScopes.last())
+            assertTrue("P-ok" !in storage.outbox)
+            assertTrue("A-ok" !in storage.outbox)
+            assertTrue("A-terminal" !in storage.outbox)
+            assertEquals(testScope, storage.outbox["P-unknown"]!!.scope)
+            assertEquals(1, storage.outbox["P-unknown"]!!.attempt)
+            assertEquals(testAccountScope, storage.outbox["A-retry"]!!.scope)
+            assertEquals(1, storage.outbox["A-retry"]!!.attempt)
+            val profileOkShadow =
+                storage.shadows[storage.shadowKey(testScope, "Task", "doc-p-ok")]!!
+            assertEquals(null, profileOkShadow.inFlightPatchId)
+            assertEquals(10L, profileOkShadow.confirmedVersion)
+            val profileUnknownShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-p-unknown",
+                    ),
+                ]!!
+            assertEquals("P-unknown", profileUnknownShadow.inFlightPatchId)
+            val accountOkShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-a-ok")]!!
+            assertEquals(null, accountOkShadow.inFlightPatchId)
+            assertEquals(20L, accountOkShadow.confirmedVersion)
+            val accountRetryShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testAccountScope,
+                        "Task",
+                        "doc-a-retry",
+                    ),
+                ]!!
+            assertEquals("A-retry", accountRetryShadow.inFlightPatchId)
+            val dead = storage.deadLetters.single()
+            assertEquals("A-terminal", dead.operationId)
+            assertEquals(testAccountScope, dead.scope)
+            assertEquals(DeadLetterKind.TERMINAL_OUTBOUND_REJECTION, dead.kind)
+            assertTrue(
+                storage.releaseCalls.any {
+                    it.second.containsAll(
+                        listOf("P-ok", "P-unknown", "A-ok", "A-retry", "A-terminal"),
+                    )
+                },
+            )
+        }
+
+    @Test
+    fun staleLeaseAtMixedScopeSettlementBoundaryLeavesBothScopesUnchanged() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.liveLease = lease1
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.Accepted("A1", 20L),
+                    ),
+                )
+            storage.beforeSettle = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("P1")
+                storage.claimed.add("A1")
+            }
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(0, summary.accepted)
+            assertEquals(lease1, storage.settleCalls.single().lease)
+            assertEquals(
+                mapOf("P1" to testScope, "A1" to testAccountScope),
+                storage.settleCalls.single().recordScopes,
+            )
+            assertEquals(
+                mapOf("P1" to testScope, "A1" to testAccountScope),
+                storage.releaseScopes.last(),
+            )
+            assertEquals(1, storage.staleSettleRejections)
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertTrue("P1" in storage.claimed)
+            assertTrue("A1" in storage.claimed)
+            assertEquals(1, storage.staleReleaseRejections)
+            assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "A1")) })
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals("P1", profileShadow.inFlightPatchId)
+            assertEquals(1L, profileShadow.confirmedVersion)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals("A1", accountShadow.inFlightPatchId)
+            assertEquals(1L, accountShadow.confirmedVersion)
+            assertTrue(storage.deadLetters.isEmpty())
+        }
+
+    @Test
+    fun staleLeaseAtAccountShelveBoundaryDoesNotDeadLetterOrClearNewIncarnationClaims() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.liveLease = lease1
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(PushOutcome.TerminalRejected("A1", "too_old")),
+                )
+            storage.beforeShelve = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("A1")
+            }
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(1, summary.processed)
+            assertEquals(0, summary.deadLettered)
+            assertEquals(1, storage.staleShelveRejections)
+            assertEquals(1, storage.staleReleaseRejections)
+            assertTrue(storage.deadLetters.isEmpty())
+            assertTrue(storage.shelveCalls.isEmpty())
+            assertTrue("A1" in storage.outbox)
+            assertTrue("A1" in storage.claimed)
+            assertTrue(storage.releaseCalls.any { it.second.contains("A1") })
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals("A1", accountShadow.inFlightPatchId)
+            assertEquals(1L, accountShadow.confirmedVersion)
+        }
+
+    @Test
+    fun staleReleaseAtMixedScopeBoundaryPreservesNewIncarnationClaims() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.liveLease = lease1
+            transport.pushResult =
+                PushBatchResult(
+                    listOf(
+                        PushOutcome.Accepted("P1", 10L),
+                        PushOutcome.Accepted("A1", 20L),
+                    ),
+                )
+            storage.beforeRelease = {
+                store.liveLease = lease2
+                storage.liveLease = lease2
+                storage.claimed.clear()
+                storage.claimed.add("P1")
+                storage.claimed.add("A1")
+            }
+
+            val summary = phase(storage, transport, cursorStore = store).run(testScope)
+
+            assertEquals(2, summary.processed)
+            assertEquals(2, summary.accepted)
+            assertEquals(1, storage.staleReleaseRejections)
+            assertEquals(
+                mapOf("P1" to testScope, "A1" to testAccountScope),
+                storage.releaseScopes.last(),
+            )
+            assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "A1")) })
+            assertTrue("P1" in storage.claimed)
+            assertTrue("A1" in storage.claimed)
+            assertTrue("P1" !in storage.outbox)
+            assertTrue("A1" !in storage.outbox)
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals(null, profileShadow.inFlightPatchId)
+            assertEquals(10L, profileShadow.confirmedVersion)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals(null, accountShadow.inFlightPatchId)
+            assertEquals(20L, accountShadow.confirmedVersion)
+        }
+
+    @Test
+    fun cancellationWithMixedScopesReleasesClaimsWithoutLosingOutboxWork() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            transport.pushGate = CompletableDeferred()
+            transport.liveLease = lease1
+
+            val job = launch { phase(storage, transport, cursorStore = store).run(testScope) }
+            runCurrent()
+            assertTrue("P1" in storage.claimed)
+            assertTrue("A1" in storage.claimed)
+
+            job.cancel()
+            job.join()
+
+            assertTrue(storage.releaseCalls.any { it.second.containsAll(listOf("P1", "A1")) })
+            assertTrue("P1" !in storage.claimed)
+            assertTrue("A1" !in storage.claimed)
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertEquals(testScope, storage.outbox["P1"]!!.scope)
+            assertEquals(testAccountScope, storage.outbox["A1"]!!.scope)
+        }
+
+    @Test
+    fun cancellationWithMixedScopesPreservesNewIncarnationClaims() =
+        runTest {
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.liveLease = lease1
+            seedPending(storage, "P1", scope = testScope, docId = "doc-profile")
+            seedPending(storage, "A1", scope = testAccountScope, docId = "doc-account")
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val transport = InMemoryTransport()
+            val gate = CompletableDeferred<Unit>()
+            transport.pushGate = gate
+            transport.liveLease = lease1
+            val observed = CompletableDeferred<Throwable>()
+
+            val job =
+                launch {
+                    try {
+                        phase(storage, transport, cursorStore = store).run(testScope)
+                    } catch (error: Throwable) {
+                        observed.complete(error)
+                    }
+                }
+            runCurrent()
+            assertTrue("P1" in storage.claimed)
+            assertTrue("A1" in storage.claimed)
+
+            store.liveLease = lease2
+            storage.liveLease = lease2
+            storage.claimed.clear()
+            storage.claimed.add("P1")
+            storage.claimed.add("A1")
+            job.cancel()
+            job.join()
+
+            val error = observed.await()
+            assertTrue(error is CancellationException)
+            assertEquals(1, storage.staleReleaseRejections)
+            assertTrue("P1" in storage.claimed)
+            assertTrue("A1" in storage.claimed)
+            assertTrue("P1" in storage.outbox)
+            assertTrue("A1" in storage.outbox)
+            assertTrue(storage.settleCalls.isEmpty())
+            val profileShadow =
+                storage.shadows[
+                    storage.shadowKey(
+                        testScope,
+                        "Task",
+                        "doc-profile",
+                    ),
+                ]!!
+            assertEquals("P1", profileShadow.inFlightPatchId)
+            val accountShadow =
+                storage.shadows[storage.shadowKey(testAccountScope, "Task", "doc-account")]!!
+            assertEquals("A1", accountShadow.inFlightPatchId)
+        }
+
+    @Test
     fun diagnosticsAssertionErrorIsNotSuppressed() =
         runTest {
             val storage = InMemoryStorage()

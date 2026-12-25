@@ -34,9 +34,11 @@ public data class PushSummary(
 )
 
 /**
- * Transport-independent push phase: claim pending outbox rows, send one batch,
- * settle per-patch outcomes with the in-flight guard, preserve retry identity and
- * budget, distinguish dead-letter kinds, and always release claims on exit.
+ * Transport-independent push phase: claim pending outbox rows for the active
+ * profile together with same-owner account-scope rows, send one batch, settle
+ * per-patch outcomes with the in-flight guard, preserve each record's original
+ * scope and retry identity/budget, distinguish dead-letter kinds, and always
+ * release claims on exit.
  *
  * Concrete Supabase/RPC mapping, Room DAOs and auth stay in the consuming app; this
  * phase talks only to [SyncTransport] and [SyncStorage].
@@ -69,13 +71,22 @@ public class PushPhase(
         lease: SyncScopeLease,
     ): PushSummary {
         val now = wallClock.nowEpochMillis()
-        val claimed = storage.claimOutbox(scope, batchLimit, now, lease)
+        val claimed =
+            storage.claimOutbox(
+                scope = scope,
+                limit = batchLimit,
+                nowEpochMillis = now,
+                includeSameOwnerAccountScope = true,
+                lease = lease,
+            )
         if (claimed.isEmpty()) {
             return PushSummary(0, 0, 0, 0, 0)
         }
 
         val patchIds = claimed.map { it.patch.patchId }
         val expectedMarkers: Map<String, String> = patchIds.associateWith { it }
+        val recordScopes: Map<String, SyncScope> =
+            claimed.associate { it.patch.patchId to it.scope }
 
         var accepted = 0
         var retried = 0
@@ -117,7 +128,7 @@ public class PushPhase(
                         deadLettered++
                         deadLetters +=
                             SyncDeadLetterRecord(
-                                scope = scope,
+                                scope = record.scope,
                                 operationId = patchId,
                                 kind = DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
                                 reasonCode = resolved.reasonCode,
@@ -136,7 +147,7 @@ public class PushPhase(
                             deadLettered++
                             deadLetters +=
                                 SyncDeadLetterRecord(
-                                    scope = scope,
+                                    scope = record.scope,
                                     operationId = patchId,
                                     kind = DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
                                     reasonCode = reasonCode,
@@ -151,7 +162,13 @@ public class PushPhase(
             }
 
             if (settleable.isNotEmpty()) {
-                storage.settlePushOutcomes(scope, settleable, expectedMarkers, lease)
+                storage.settlePushOutcomes(
+                    scope = scope,
+                    outcomes = settleable,
+                    expectedInFlightPatchIds = expectedMarkers,
+                    recordScopes = recordScopes,
+                    lease = lease,
+                )
                 if (!cursorStore.isLeaseCurrent(scope, lease)) {
                     return PushSummary(claimed.size, 0, 0, 0, 0)
                 }
@@ -193,7 +210,11 @@ public class PushPhase(
             var cleanupFailure: Throwable? = null
             withContext(NonCancellable) {
                 try {
-                    storage.releaseClaims(scope, patchIds.toSet(), lease)
+                    storage.releaseClaims(
+                        scope = scope,
+                        recordScopes = recordScopes,
+                        lease = lease,
+                    )
                 } catch (error: Throwable) {
                     cleanupFailure = error
                 }
