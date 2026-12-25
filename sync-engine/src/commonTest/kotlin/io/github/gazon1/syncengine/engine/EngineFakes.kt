@@ -31,6 +31,7 @@ internal data class SettleCall(
     val scope: SyncScope,
     val outcomes: List<PushOutcome>,
     val expectedMarkers: Map<String, String>,
+    val recordScopes: Map<String, SyncScope>,
     val lease: SyncScopeLease,
 )
 
@@ -43,7 +44,10 @@ internal class InMemoryStorage : SyncStorage {
     val enqueueCalls = mutableListOf<Pair<SyncOutboxRecord, SyncShadowRecord>>()
     val settleCalls = mutableListOf<SettleCall>()
     val releaseCalls = mutableListOf<Pair<SyncScope, Set<String>>>()
+    val releaseScopes = mutableListOf<Map<String, SyncScope>>()
     val shelveCalls = mutableListOf<SyncDeadLetterRecord>()
+    val shelveScopes = mutableListOf<SyncScope>()
+    val shelveLeases = mutableListOf<SyncScopeLease>()
     val guardedSkips = mutableListOf<String>()
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
@@ -62,6 +66,7 @@ internal class InMemoryStorage : SyncStorage {
     var staleShelveRejections: Int = 0
         private set
     private var claimsLease: SyncScopeLease? = null
+    private val claimLeases = mutableMapOf<String, SyncScopeLease>()
 
     fun shadowKey(
         scope: SyncScope,
@@ -72,8 +77,40 @@ internal class InMemoryStorage : SyncStorage {
     private fun ShadowKey.matches(scope: SyncScope) =
         ownerId == scope.ownerId && profileId == scope.profileId
 
-    private fun shadowFor(record: SyncOutboxRecord): SyncShadowRecord? =
-        shadows[shadowKey(record.scope, record.patch.documentType, record.patch.documentId)]
+    private fun isAdmittedPushScope(
+        cycleScope: SyncScope,
+        targetScope: SyncScope,
+    ): Boolean =
+        targetScope == cycleScope ||
+            (targetScope.ownerId == cycleScope.ownerId && targetScope.profileId.isEmpty())
+
+    private fun requireAdmittedScope(
+        cycleScope: SyncScope,
+        targetScope: SyncScope,
+    ) {
+        require(isAdmittedPushScope(cycleScope, targetScope)) {
+            "scope $targetScope is not admitted by active push cycle $cycleScope"
+        }
+    }
+
+    private fun requireRecordScopes(
+        cycleScope: SyncScope,
+        recordScopes: Map<String, SyncScope>,
+        patchIds: Collection<String>,
+    ) {
+        for (patchId in patchIds) {
+            val targetScope =
+                recordScopes[patchId]
+                    ?: throw IllegalArgumentException(
+                        "missing record scope for patch $patchId",
+                    )
+            requireAdmittedScope(cycleScope, targetScope)
+            val existing = outbox[patchId]
+            require(existing == null || existing.scope == targetScope) {
+                "record scope $targetScope does not match stored outbox scope ${existing?.scope}"
+            }
+        }
+    }
 
     override suspend fun enqueueWithShadow(
         outbox: SyncOutboxRecord,
@@ -88,6 +125,7 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
         beforeClaim?.invoke()
@@ -98,13 +136,27 @@ internal class InMemoryStorage : SyncStorage {
         }
         if (claimsLease != null && claimsLease != lease) {
             claimed.clear()
+            claimLeases.clear()
         }
         claimsLease = lease
-        val batch =
-            outbox.values
-                .filter { it.scope == scope && it.patch.patchId !in claimed }
-                .take(limit)
-        batch.forEach { claimed.add(it.patch.patchId) }
+        val profileBatch =
+            outbox.values.filter {
+                it.scope == scope && it.patch.patchId !in claimed
+            }
+        val accountBatch =
+            if (includeSameOwnerAccountScope && scope.profileId.isNotEmpty()) {
+                val accountScope = SyncScope(scope.ownerId, "")
+                outbox.values.filter {
+                    it.scope == accountScope && it.patch.patchId !in claimed
+                }
+            } else {
+                emptyList()
+            }
+        val batch = (profileBatch + accountBatch).take(limit)
+        batch.forEach {
+            claimed.add(it.patch.patchId)
+            claimLeases[it.patch.patchId] = lease
+        }
         onClaim?.invoke()
         return batch
     }
@@ -113,21 +165,44 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
-        settleCalls += SettleCall(scope, outcomes, expectedInFlightPatchIds, lease)
+        settleCalls +=
+            SettleCall(
+                scope = scope,
+                outcomes = outcomes,
+                expectedMarkers = expectedInFlightPatchIds,
+                recordScopes = recordScopes,
+                lease = lease,
+            )
         settleException?.let { throw it }
         beforeSettle?.invoke()
         val live = liveLease
-        if (live != null && live != lease) {
+        if (
+            (live != null && live != lease) ||
+            (claimsLease != null && claimsLease != lease)
+        ) {
             staleSettleRejections++
             return
         }
+        requireRecordScopes(scope, recordScopes, outcomes.map { it.patchId })
+        val targets = outcomes.associate { it.patchId to recordScopes.getValue(it.patchId) }
 
         for (outcome in outcomes) {
             val patchId = outcome.patchId
+            val targetScope = targets.getValue(patchId)
             val record = outbox[patchId]
-            val shadow = record?.let { shadowFor(it) }
+            val shadow =
+                record?.let {
+                    shadows[
+                        shadowKey(
+                            targetScope,
+                            it.patch.documentType,
+                            it.patch.documentId,
+                        ),
+                    ]
+                }
             val expectedMarker = expectedInFlightPatchIds[patchId]
 
             val markerMatches =
@@ -148,7 +223,7 @@ internal class InMemoryStorage : SyncStorage {
                     if (shadow != null && record != null) {
                         val key =
                             shadowKey(
-                                record.scope,
+                                targetScope,
                                 record.patch.documentType,
                                 record.patch.documentId,
                             )
@@ -162,13 +237,14 @@ internal class InMemoryStorage : SyncStorage {
                     }
                     outbox.remove(patchId)
                     claimed.remove(patchId)
+                    claimLeases.remove(patchId)
                 }
 
                 is PushOutcome.Conflict -> {
                     if (shadow != null && record != null) {
                         val key =
                             shadowKey(
-                                record.scope,
+                                targetScope,
                                 record.patch.documentType,
                                 record.patch.documentId,
                             )
@@ -180,14 +256,16 @@ internal class InMemoryStorage : SyncStorage {
                     }
                     outbox.remove(patchId)
                     claimed.remove(patchId)
+                    claimLeases.remove(patchId)
                 }
 
                 is PushOutcome.RetryableFailure,
                 is PushOutcome.DeliveryUnknown,
                 -> {
                     // Defer for retry: release the claim and record the attempt. The
-                    // patch id and outbox row are preserved.
+                    // patch id, scope and outbox row are preserved.
                     claimed.remove(patchId)
+                    claimLeases.remove(patchId)
                     val existing = outbox[patchId]
                     if (existing != null) {
                         outbox[patchId] = existing.copy(attempt = existing.attempt + 1)
@@ -203,18 +281,28 @@ internal class InMemoryStorage : SyncStorage {
 
     override suspend fun releaseClaims(
         scope: SyncScope,
-        patchIds: Set<String>,
+        recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
         beforeRelease?.invoke()
-        releaseCalls += scope to patchIds
+        releaseCalls += scope to recordScopes.keys
+        releaseScopes += recordScopes
         val live = liveLease
-        if (live != null && live != lease) {
+        if (
+            (live != null && live != lease) ||
+            (claimsLease != null && claimsLease != lease)
+        ) {
             staleReleaseRejections++
             return
         }
+        requireRecordScopes(scope, recordScopes, recordScopes.keys)
         releaseException?.let { throw it }
-        patchIds.forEach { claimed.remove(it) }
+        recordScopes.keys.forEach { patchId ->
+            if (claimLeases[patchId] == lease) {
+                claimed.remove(patchId)
+                claimLeases.remove(patchId)
+            }
+        }
     }
 
     override suspend fun loadShadow(
@@ -230,14 +318,25 @@ internal class InMemoryStorage : SyncStorage {
     ): Boolean {
         beforeShelve?.invoke()
         val live = liveLease
-        if (live != null && live != lease) {
+        if (
+            (live != null && live != lease) ||
+            (claimsLease != null && claimsLease != lease)
+        ) {
             staleShelveRejections++
             return false
         }
+        requireAdmittedScope(scope, record.scope)
+        val existing = outbox[record.operationId]
+        require(existing == null || existing.scope == record.scope) {
+            "dead-letter scope ${record.scope} does not match stored outbox scope ${existing?.scope}"
+        }
         shelveCalls += record
+        shelveScopes += scope
+        shelveLeases += lease
         deadLetters += record
         outbox.remove(record.operationId)
         claimed.remove(record.operationId)
+        claimLeases.remove(record.operationId)
         return true
     }
 

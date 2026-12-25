@@ -41,10 +41,11 @@ public data class SyncIdentity(val nodeId: String)
 public interface SyncScopeLease
 \`\`\`
 
-- SyncScope is a local persistence partition only, never an authorization credential.
-- Empty profileId account-scope meaning is resolved by Sing's adapter, not engine.
+- SyncScope is a local persistence partition only, never an authorization credential. The scope passed to a push cycle identifies the active profile context; `SyncOutboxRecord.scope` identifies the actual partition of each record and must be preserved through claim, settlement, retry, dead-letter and release.
+- Empty profileId account-scope meaning is resolved by the consumer adapter, not engine.
+- A push cycle may include pending same-owner account-scope records together with active-profile records in one combined batch; records of other owners and non-account profiles are never included. When account-scope inclusion is requested, profile records are followed by same-owner account-scope records, each retaining its own `SyncOutboxRecord.scope`.
 - nodeId is stable consumer-provided HLC node identity; library does not generate/register it.
-- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, outbox claim/release, dead-letter shelving, push settlement and cursor commit so stale cycles after scope deletion/recreation or account switch cannot mutate a recreated scope or use a newer session.
+- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, outbox claim/release, dead-letter shelving, push settlement and cursor commit. In a push cycle the captured lease must remain live for the active profile scope and any same-owner account scope included in that cycle; stale cycles after scope deletion/recreation or account switch cannot mutate any involved scope or use a newer session.
 - Server identity comes exclusively from authenticated transport session. No transport API accepts ownerId/profileId as authorization override; adapters must not serialize local owner/profile IDs as server identity.
 
 ## 4. Generic document and lossless values
@@ -195,6 +196,12 @@ Push results are per patch. Conflict includes optimistic-concurrency/lost-race o
 
 `SyncScopedPatch` pairs each outbound patch with the original outbox scope that produced it. A mixed profile + same-owner account-scope push batch needs that per-patch scope for transport routing; the adapter must keep the authenticated owner from the session and never serialize `scope.ownerId` as server authorization identity.
 
+Push batch scope semantics:
+- One active-profile push cycle claims and sends pending profile records together with pending account-scope records of the same `ownerId`; other owners and non-account profiles are excluded. The combined batch is bounded by one limit, with profile records before account-scope records.
+- Every claimed record keeps its original `SyncOutboxRecord.scope` through the entire cycle. Settlement, retry attempt updates, dead-letter shelving and claim release apply to that original scope, never to the active profile by substitution.
+- Accepted/Conflict outcomes settle the shadow in the record's scope; retryable/ambiguous outcomes preserve patch identity, original scope and attempt budget; terminal rejection and retry-budget exhaustion file dead letters under the record's original scope.
+- Partial outcomes in one mixed batch settle independently and never mix shadow, outbox, dead-letter or claim partitions. Stale lease and stale release cannot mutate any involved scope or clear claims owned by a newer incarnation.
+
 Pull events in Sing carry the post-merge document, not patch operations. `SyncEvent.payload` is that value: an object represents the document, while a non-object value (including an explicit null) is preserved so the consumer adapter can classify `Corrupt` without losing the payload for dead-letter storage. `kind` distinguishes lifecycle operations and pass-through unknown kinds; `UNKNOWN` lets an adapter hold the cursor with `Unsupported` rather than drop an event it cannot interpret. `timestamp` is the producer HLC and is nullable for legacy events; `protocolVersion` and `profileId` are wire metadata the engine never interprets. An empty `profileId` on an event has adapter-defined legacy semantics and is not the account scope of `SyncScope`. `eventId` is the stable server event identity and `version` is a consumer-defined sequence/version the adapter may use for snapshot-boundary or dead-letter keys.
 
 `SyncShadowRecord.inFlightFields` is the pending document produced by the queued patch. Persistence adapters store it (Sing's `in_flight_json`) so an Accepted response promotes the exact pending state into confirmed state; `inFlightPatchId` remains the stale-response guard, and `Conflict` clears the marker without promoting the pending fields.
@@ -248,17 +255,19 @@ public interface SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
     public suspend fun releaseClaims(
         scope: SyncScope,
-        patchIds: Set<String>,
+        recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
     public suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
@@ -290,8 +299,8 @@ SyncDiagnostics.record is observational: an exception from a diagnostics observe
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
 - Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; push receives the active push-cycle `scope` plus each patch's original record scope for routing (profile/account), and the adapter never serializes local owner/profile IDs as server authorization identity; per-patch outcomes and opaque cursor.
-- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving; a stale claim returns an empty list and claims nothing, stale settlement/release are no-ops, and stale shelving returns false without mutating the recreated scope.
-- CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
+- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving. With `includeSameOwnerAccountScope`, `claimOutbox` returns active-profile then same-owner account-scope records under one limit while excluding other owners and non-account profiles; stale lease returns an empty list and claims nothing. Settlement and release consume `recordScopes` (patch id to original record scope) and mutate each original partition; missing or non-admitted scope mappings are rejected before mutation, and stale lease is a no-op. `shelve` stores `record` under `record.scope` after validating the active cycle scope; stale shelving returns false without mutation. Release affects only claims acquired under that cycle lease so stale release cannot clear a new incarnation.
+- CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against the same live lease; that lease must remain live for the active profile and same-owner account scope included in a push cycle and become stale on deletion/recreation of either or account switch.
 - EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. It owns interpretation of event `kind`, `protocolVersion`, `profileId` and `payload`, returning `Unsupported` for newer protocol/unknown kinds, `Skipped` for an event outside the pulling profile's legacy rule, and `Corrupt` for an unreadable payload. There is no page-wide transaction.
 - HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
 - WallClock/MonotonicClock: consumer/platform provides distinct time sources.
@@ -303,15 +312,18 @@ Port ownership:
 - Sing core-database remains owner of same Room database/schema. No second DB or migration merely for extraction.
 - Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch; an Accepted outcome promotes the record's in-flight fields (when supplied) into confirmed fields, while Conflict clears the marker without promoting them.
 - Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
-- Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope; genuine storage failures still propagate.
+- Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope or newer incarnation; genuine storage failures still propagate.
+- One push cycle may batch active-profile and same-owner account-scope records in one request; records of other owners and non-account profiles are excluded and each record's original scope survives claim, settlement, retry, dead-letter and release.
 - A push request carries the active push-cycle scope plus each patch with its originating `SyncScope`; the transport adapter routes that scope and request context without substituting the active profile for the record and without treating a local owner id as server authorization.
+- Mixed-scope partial outcomes mutate only their record's shadow/outbox/dead-letter partition; accepted account-scope patches update the account-scope shadow, and dead letters are filed under the original record scope.
 - Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
 - Every push outcome settles independently; partial success is valid.
 - Do NOT add blanket stop-on-first-retry. Sing currently continues later independent batches after retryable outcomes. Stop only when explicit dependency/order says later work depends on failed work. V1 adds no generic dependency graph.
 - RetryableFailure and DeliveryUnknown preserve operation identity and retry budget.
 - Coalesce only pending work for same scope + document identity while preserving shadow diff and in-flight guard.
 - Scope deletion/switch is a barrier against old-scope apply, settlement and cursor commit.
-- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, every outbox claim/release, dead-letter shelve and push settlement validates it atomically in storage, pull event application validates it atomically in the consumer event-applier boundary per event (no page-wide transaction), and pull fetch/commit reject stale leases so old work cannot mutate a recreated scope.
+- Each mutation cycle is bound to one captured scope incarnation lease; transport requests carry it to bind the authenticated session, every outbox claim/release, dead-letter shelve and push settlement validates it atomically in storage for the active profile and included same-owner account scope, pull event application validates it atomically in the consumer event-applier boundary per event (no page-wide transaction), and pull fetch/commit reject stale leases so old work cannot mutate a recreated scope.
+- A push claim/release is bound to its cycle lease and original record scopes; stale release cannot clear claims of a new incarnation, and retry updates preserve the record's original scope.
 
 ## 10. Sing source mapping: reuse, adapt, keep
 
@@ -348,6 +360,8 @@ Engine commonTest, deterministic fakes/clocks and no sleeps:
 - the transport receives each patch with its originating scope;
 - unreadable inbound dead-letter carries document identity, attempt count, payload and version;
 - same document ID in different scopes remains isolated;
+- profile and same-owner account-scope records travel in one push batch, while other owners and non-account profiles are excluded;
+- account-scope accepted settlement updates account-scope shadow; terminal/retry-exhausted account records dead-letter under original scope; mixed partial results preserve identity, scope and attempts;
 - partial push results settle independently;
 - DeliveryUnknown/retry preserve patch ID and retry budget;
 - three dead-letter categories remain distinct;

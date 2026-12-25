@@ -53,41 +53,62 @@ public interface SyncStorage {
     )
 
     /**
-     * Claims up to [limit] pending outbox records for [scope] under [lease].
-     * The adapter must atomically verify [lease] is still live for [scope];
-     * a stale lease must return an empty list and claim nothing.
+     * Claims up to [limit] pending outbox records for the active push cycle
+     * [scope] under [lease]. The adapter must atomically verify [lease] is still
+     * live for [scope] and, when [includeSameOwnerAccountScope] is true, for the
+     * same owner's account scope resolved by the adapter. A stale lease must
+     * return an empty list and claim nothing.
+     *
+     * When account-scope inclusion is requested, pending profile records are
+     * followed by pending same-owner account-scope records in one combined
+     * batch bounded by [limit]. Records of other owners and non-account
+     * profiles of the same owner must never be included. Every returned record
+     * retains its original [SyncOutboxRecord.scope].
      */
     public suspend fun claimOutbox(
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
 
     /**
-     * Settles push [outcomes] for [scope] under [lease]. The adapter must
-     * atomically reject the settlement when [lease] is no longer the live scope
-     * incarnation. Otherwise, for each outcome the adapter compares the current
-     * in-flight marker of the relevant shadow against [expectedInFlightPatchIds]
-     * (keyed by patch id) before mutating confirmed state, so a stale response
-     * cannot confirm or clear a newer in-flight patch.
+     * Settles push [outcomes] for the active push cycle [scope] under [lease].
+     * [recordScopes] maps every outcome patch id to its original
+     * [SyncOutboxRecord.scope], which must be [scope] or the same owner's
+     * account scope. The adapter must atomically verify [lease] is still live
+     * for all involved scopes and reject the settlement without mutation when
+     * it is stale; an invalid or incomplete [recordScopes] mapping is likewise
+     * rejected before any mutation.
+     *
+     * For each outcome the adapter applies the mutation to the outbox/shadow of
+     * [recordScopes][patchId], preserving that scope for retries, and compares
+     * the current in-flight marker of the relevant shadow against
+     * [expectedInFlightPatchIds] (keyed by patch id) before changing confirmed
+     * state, so a stale response cannot confirm or clear a newer in-flight
+     * patch.
      */
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
 
     /**
-     * Releases claimed patches under [lease] without losing the outbox
-     * operation or its stable patch id. A stale lease is a no-op and must not
-     * affect a recreated scope; genuine storage failures are still reported as
-     * exceptions.
+     * Releases claims identified by [recordScopes] (patch id to original record
+     * scope) that belong to the active push cycle [scope] and were acquired
+     * under [lease]. The adapter must atomically verify [lease] is still live
+     * for all involved scopes; a stale lease is a no-op and must not affect
+     * claims belonging to a recreated scope or a new incarnation. Release must
+     * not lose the outbox operation or its stable patch id; genuine storage
+     * failures are still reported as exceptions.
      */
     public suspend fun releaseClaims(
         scope: SyncScope,
-        patchIds: Set<String>,
+        recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
 
@@ -98,9 +119,11 @@ public interface SyncStorage {
     ): SyncShadowRecord?
 
     /**
-     * Stores [record] in the dead-letter set for [scope] under [lease].
-     * Returns `true` when shelved; returns `false` without mutating anything
-     * when [lease] is no longer the live scope incarnation.
+     * Stores [record] in the dead-letter set for its original [record.scope]
+     * while atomically verifying [lease] is still live for the active push
+     * cycle [scope] and that [record.scope] is [scope] or the same owner's
+     * account scope. Returns `true` when shelved; returns `false` without
+     * mutating anything when [lease] is no longer live for the active cycle.
      */
     public suspend fun shelve(
         scope: SyncScope,
@@ -112,7 +135,11 @@ public interface SyncStorage {
 /**
  * Cursor capture and conditional commit. [capture] pairs the current cursor
  * with the live scope incarnation lease; [commit] advances the cursor only
- * when [checkpoint]'s lease is still the live lease for that scope.
+ * when [checkpoint]'s lease is still the live lease for that scope. The
+ * consumer adapter must keep the same captured lease live for every scope a
+ * push cycle includes from that owner (active profile and same-owner account
+ * scope), invalidating it when either scope is deleted/recreated or the
+ * account/session switches.
  */
 public interface SyncCursorStore {
     public suspend fun capture(scope: SyncScope): CursorCheckpoint?
