@@ -22,6 +22,19 @@ public data class SyncPatch(
     }
 }
 
+/**
+ * One outbound patch paired with the local persistence scope its outbox record
+ * came from. A push batch may contain the active profile scope and the same
+ * owner's account scope, so the transport adapter needs the scope per patch for
+ * routing metadata. The adapter must not serialize [scope]'s owner id as server
+ * authorization identity.
+ */
+@Serializable
+public data class SyncScopedPatch(
+    val scope: SyncScope,
+    val patch: SyncPatch,
+)
+
 /** How a pulled document event changes the local document. */
 @Serializable
 public enum class SyncEventKind {

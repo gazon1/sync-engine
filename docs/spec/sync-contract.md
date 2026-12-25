@@ -128,6 +128,11 @@ public data class SyncPatch(
 )
 
 @Serializable
+public data class SyncScopedPatch(
+    val scope: SyncScope, val patch: SyncPatch,
+)
+
+@Serializable
 public enum class SyncEventKind { CREATED, UPDATED, DELETED, RESTORED, UNKNOWN }
 
 @Serializable
@@ -188,6 +193,8 @@ public data class PushBatchResult(val outcomes: List<PushOutcome>)
 
 Push results are per patch. Conflict includes optimistic-concurrency/lost-race outcome and is not terminal rejection. DeliveryUnknown means request may have reached server; retry must preserve patchId. Missing, duplicate or unknown patch IDs in a response are protocol failures, never success. Dead-letter kinds remain distinct: retry-budget exhausted outbound is returnable under existing manual flow; terminal outbound rejection and unreadable inbound are not. Conflict must retain version/shadow information needed for reconciliation.
 
+`SyncScopedPatch` pairs each outbound patch with the original outbox scope that produced it. A mixed profile + same-owner account-scope push batch needs that per-patch scope for transport routing; the adapter must keep the authenticated owner from the session and never serialize `scope.ownerId` as server authorization identity.
+
 Pull events in Sing carry the post-merge document, not patch operations. `SyncEvent.payload` is that value: an object represents the document, while a non-object value (including an explicit null) is preserved so the consumer adapter can classify `Corrupt` without losing the payload for dead-letter storage. `kind` distinguishes lifecycle operations and pass-through unknown kinds; `UNKNOWN` lets an adapter hold the cursor with `Unsupported` rather than drop an event it cannot interpret. `timestamp` is the producer HLC and is nullable for legacy events; `protocolVersion` and `profileId` are wire metadata the engine never interprets. An empty `profileId` on an event has adapter-defined legacy semantics and is not the account scope of `SyncScope`. `eventId` is the stable server event identity and `version` is a consumer-defined sequence/version the adapter may use for snapshot-boundary or dead-letter keys.
 
 `SyncShadowRecord.inFlightFields` is the pending document produced by the queued patch. Persistence adapters store it (Sing's `in_flight_json`) so an Accepted response promotes the exact pending state into confirmed state; `inFlightPatchId` remains the stale-response guard, and `Conflict` clears the marker without promoting the pending fields.
@@ -231,7 +238,7 @@ public interface SyncScopeProvider {
 }
 
 public interface SyncTransport {
-    public suspend fun push(patches: List<SyncPatch>, lease: SyncScopeLease): PushBatchResult
+    public suspend fun push(patches: List<SyncScopedPatch>, lease: SyncScopeLease): PushBatchResult
     public suspend fun pull(cursor: SyncCursor?, limit: Int, lease: SyncScopeLease): PullPage
 }
 
@@ -282,7 +289,7 @@ SyncDiagnostics.record is observational: an exception from a diagnostics observe
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
-- Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; per-patch outcomes and opaque cursor.
+- Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; each pushed patch carries its original record scope for routing (profile/account), and the adapter never serializes local owner/profile IDs as server authorization identity; per-patch outcomes and opaque cursor.
 - Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving; a stale claim returns an empty list and claims nothing, stale settlement/release are no-ops, and stale shelving returns false without mutating the recreated scope.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against same live lease.
 - EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. It owns interpretation of event `kind`, `protocolVersion`, `profileId` and `payload`, returning `Unsupported` for newer protocol/unknown kinds, `Skipped` for an event outside the pulling profile's legacy rule, and `Corrupt` for an unreadable payload. There is no page-wide transaction.
@@ -297,6 +304,7 @@ Port ownership:
 - Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch; an Accepted outcome promotes the record's in-flight fields (when supplied) into confirmed fields, while Conflict clears the marker without promoting them.
 - Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
 - Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope; genuine storage failures still propagate.
+- A push batch carries each patch with its originating `SyncScope`; the transport adapter routes that scope without substituting the active profile or treating a local owner id as server authorization.
 - Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
 - Every push outcome settles independently; partial success is valid.
 - Do NOT add blanket stop-on-first-retry. Sing currently continues later independent batches after retryable outcomes. Stop only when explicit dependency/order says later work depends on failed work. V1 adds no generic dependency graph.
@@ -337,6 +345,7 @@ Contract commonTest:
 Engine commonTest, deterministic fakes/clocks and no sleeps:
 - stale in-flight response cannot confirm newer shadow, while an Accepted response promotes the pending fields;
 - event kind/protocol/profile/payload reach the applier unchanged;
+- the transport receives each patch with its originating scope;
 - unreadable inbound dead-letter carries document identity, attempt count, payload and version;
 - same document ID in different scopes remains isolated;
 - partial push results settle independently;

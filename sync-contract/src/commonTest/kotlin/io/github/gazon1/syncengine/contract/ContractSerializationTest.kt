@@ -204,6 +204,7 @@ class ContractSerializationTest {
         roundTrip<HlcTimestamp>(testHlc)
         roundTrip<SyncCursor>(SyncCursor("cursor-1"))
         roundTrip<SyncPatch>(patch)
+        roundTrip<SyncScopedPatch>(SyncScopedPatch(scope = testScope, patch = patch))
         roundTrip<SyncEvent>(event)
         roundTrip<PullPage>(PullPage(listOf(event), SyncCursor("next"), true))
         roundTrip<SyncOutboxRecord>(testOutbox(patch = patch))

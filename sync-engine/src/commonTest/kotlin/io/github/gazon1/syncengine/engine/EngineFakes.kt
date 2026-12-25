@@ -14,6 +14,7 @@ import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncPatch
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncScopedPatch
 import io.github.gazon1.syncengine.contract.SyncShadowRecord
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
@@ -253,8 +254,8 @@ internal class InMemoryTransport : SyncTransport {
     var pushResult: PushBatchResult? = null
     var pushException: Throwable? = null
     var pushGate: CompletableDeferred<Unit>? = null
-    var pushHandler: (suspend (List<SyncPatch>) -> PushBatchResult)? = null
-    val pushCalls = mutableListOf<List<SyncPatch>>()
+    var pushHandler: (suspend (List<SyncScopedPatch>) -> PushBatchResult)? = null
+    val pushCalls = mutableListOf<List<SyncScopedPatch>>()
     val pushLeases = mutableListOf<SyncScopeLease>()
 
     var pullException: Throwable? = null
@@ -265,7 +266,7 @@ internal class InMemoryTransport : SyncTransport {
     var liveLease: SyncScopeLease? = null
 
     override suspend fun push(
-        patches: List<SyncPatch>,
+        patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): PushBatchResult {
         pushCalls += patches

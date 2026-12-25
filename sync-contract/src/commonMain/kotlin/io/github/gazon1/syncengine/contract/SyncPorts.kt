@@ -16,11 +16,13 @@ public interface SyncScopeProvider {
  * Request methods carry the [SyncScopeLease] of the scope incarnation that owns
  * the work. The adapter must bind the request to the authenticated session for
  * that lease and reject stale leases rather than using a newer session after an
- * account switch.
+ * account switch. A push batch carries each patch's originating [SyncScope] so
+ * a mixed profile/account-scope batch can route each patch while keeping the
+ * authenticated owner from the session.
  */
 public interface SyncTransport {
     public suspend fun push(
-        patches: List<SyncPatch>,
+        patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): PushBatchResult
 

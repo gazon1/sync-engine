@@ -20,6 +20,7 @@ import io.github.gazon1.syncengine.contract.WallClock
 import kotlinx.coroutines.CompletableDeferred
 
 internal val testScope: SyncScope = SyncScope("owner-1", "profile-1")
+internal val accountScope: SyncScope = SyncScope("owner-1", "")
 internal val otherScope: SyncScope = SyncScope("owner-2", "profile-2")
 internal val testHlc: HlcTimestamp = HlcTimestamp(1_700_000_000_000L, 0L, "node-1")
 internal val testIdentity: SyncIdentity = SyncIdentity("node-1")

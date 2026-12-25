@@ -118,7 +118,7 @@ class PushPhaseTest {
 
             assertEquals(
                 listOf(listOf("P1")),
-                transport.pushCalls.map { it.map { p -> p.patchId } },
+                transport.pushCalls.map { it.map { p -> p.patch.patchId } },
             )
             val outcome =
                 storage.settleCalls
@@ -179,6 +179,33 @@ class PushPhaseTest {
             assertEquals("doc-1", dead.documentId)
             assertEquals(1, dead.attempts)
             assertTrue("P5" !in storage.outbox)
+        }
+
+    @Test
+    fun transportReceivesEachPatchWithItsOriginatingScope() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            storage.seedOutbox(
+                outboxRecord("P-account", scope = accountScope, documentId = "doc-account"),
+            )
+            storage.seedShadow(
+                shadowRecord(
+                    scope = accountScope,
+                    documentId = "doc-account",
+                    inFlightPatchId = "P-account",
+                ),
+            )
+            transport.pushHandler = {
+                PushBatchResult(listOf(PushOutcome.Accepted("P-account", 1L)))
+            }
+
+            phase(storage, transport).run(accountScope)
+
+            val sent = transport.pushCalls.single().single()
+            assertEquals("P-account", sent.patch.patchId)
+            assertEquals(accountScope, sent.scope)
+            assertEquals("", sent.scope.profileId)
         }
 
     @Test
@@ -271,7 +298,7 @@ class PushPhaseTest {
                 listOf(listOf("P1")),
                 transport.pushCalls.map {
                     it.map { p ->
-                        p.patchId
+                        p.patch.patchId
                     }
                 },
             )

@@ -283,7 +283,7 @@ class SyncEngineTest {
             val transport = InMemoryTransport()
             transport.pushGate = gate
             transport.pushHandler = { patches ->
-                PushBatchResult(patches.map { PushOutcome.Accepted(it.patchId, 1L) })
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patch.patchId, 1L) })
             }
             val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
             val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
@@ -299,7 +299,7 @@ class SyncEngineTest {
             runCurrent()
             assertEquals(
                 listOf(listOf("P1")),
-                transport.pushCalls.map { call -> call.map { it.patchId } },
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
             )
 
             scopeProvider.current = otherScope
@@ -315,7 +315,7 @@ class SyncEngineTest {
             assertTrue(secondResult is SyncCycleResult.Ran)
             assertEquals(
                 listOf(listOf("P1"), listOf("P2")),
-                transport.pushCalls.map { call -> call.map { it.patchId } },
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
             )
             assertTrue("P1" !in storage.outbox)
             assertTrue("P2" !in storage.outbox)
@@ -338,7 +338,7 @@ class SyncEngineTest {
             val transport = InMemoryTransport()
             transport.pushGate = gate
             transport.pushHandler = { patches ->
-                PushBatchResult(patches.map { PushOutcome.Accepted(it.patchId, 1L) })
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patch.patchId, 1L) })
             }
             val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
             val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
@@ -370,7 +370,7 @@ class SyncEngineTest {
             assertTrue(currentResult is SyncCycleResult.Ran)
             assertEquals(
                 listOf(listOf("P1"), listOf("P2")),
-                transport.pushCalls.map { call -> call.map { it.patchId } },
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
             )
         }
 
@@ -488,7 +488,7 @@ class SyncEngineTest {
             transport.pushGate = gate
             transport.liveLease = lease1
             transport.pushHandler = { patches ->
-                PushBatchResult(patches.map { PushOutcome.Accepted(it.patchId, 1L) })
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patch.patchId, 1L) })
             }
             val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
             val scopeProvider = InMemoryScopeProvider(otherScope)
@@ -503,7 +503,7 @@ class SyncEngineTest {
             runCurrent()
             assertEquals(
                 listOf(listOf("P-active")),
-                transport.pushCalls.map { call -> call.map { it.patchId } },
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
             )
 
             scopeProvider.current = testScope
@@ -520,7 +520,7 @@ class SyncEngineTest {
             assertEquals(SyncCycleResult.Coalesced, oldResult)
             assertEquals(
                 listOf(listOf("P-active")),
-                transport.pushCalls.map { call -> call.map { it.patchId } },
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
             )
             assertTrue("P-active" in storage.outbox)
             assertTrue("P-old" in storage.outbox)
@@ -541,7 +541,7 @@ class SyncEngineTest {
             assertEquals(2, newResults.count { it == SyncCycleResult.Coalesced })
             assertEquals(
                 listOf(listOf("P-active"), listOf("P-new")),
-                transport.pushCalls.map { call -> call.map { it.patchId } },
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
             )
             assertTrue("P-new" !in storage.outbox)
             assertTrue("P-active" in storage.outbox)

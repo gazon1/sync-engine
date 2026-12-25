@@ -11,6 +11,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
+import io.github.gazon1.syncengine.contract.SyncScopedPatch
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
 import io.github.gazon1.syncengine.contract.WallClock
@@ -87,7 +88,12 @@ public class PushPhase(
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
 
-            val outcomes = obtainOutcomes(patchIds, claimed.map { it.patch }, lease)
+            val outcomes =
+                obtainOutcomes(
+                    patchIds,
+                    claimed.map { SyncScopedPatch(scope = it.scope, patch = it.patch) },
+                    lease,
+                )
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
@@ -220,7 +226,7 @@ public class PushPhase(
 
     private suspend fun obtainOutcomes(
         patchIds: List<String>,
-        patches: List<io.github.gazon1.syncengine.contract.SyncPatch>,
+        patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
     ): List<PushOutcome> {
         val result: PushBatchResult =
