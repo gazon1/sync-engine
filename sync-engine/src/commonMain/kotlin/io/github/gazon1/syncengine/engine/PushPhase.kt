@@ -125,7 +125,6 @@ public class PushPhase(
                     }
 
                     is PushOutcome.TerminalRejected -> {
-                        deadLettered++
                         deadLetters +=
                             SyncDeadLetterRecord(
                                 scope = record.scope,
@@ -144,7 +143,6 @@ public class PushPhase(
                                 ?: (resolved as PushOutcome.DeliveryUnknown).reasonCode
                         val nextAttempt = record.attempt + 1
                         if (nextAttempt >= maxAttempts) {
-                            deadLettered++
                             deadLetters +=
                                 SyncDeadLetterRecord(
                                     scope = record.scope,
@@ -174,9 +172,15 @@ public class PushPhase(
                 }
             }
             for (deadLetter in deadLetters) {
-                if (!storage.shelve(scope, deadLetter, lease)) {
+                if (storage.shelve(scope, deadLetter, lease)) {
+                    deadLettered++
+                } else if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                    // The cycle's lease is gone; stop without further mutations.
                     return PushSummary(claimed.size, 0, 0, 0, 0)
                 }
+                // Lease is current: the dead letter was skipped because the outbox
+                // record, shadow or in-flight marker no longer matches this stale
+                // response. Continue with the remaining independent operations.
             }
 
             try {
@@ -249,7 +253,7 @@ public class PushPhase(
                 return patchIds.map {
                     PushOutcome.DeliveryUnknown(
                         it,
-                        "transport-failure:${e.message ?: e::class.simpleName}",
+                        "transport-failure",
                     )
                 }
             }

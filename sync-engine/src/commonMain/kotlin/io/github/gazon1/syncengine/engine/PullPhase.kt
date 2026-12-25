@@ -130,7 +130,7 @@ public class PullPhase(
                         received,
                         applied,
                         pages,
-                        "pull-failure:${e.message ?: e::class.simpleName}",
+                        "pull-failure",
                     )
                 }
 
@@ -239,7 +239,7 @@ public class PullPhase(
                         received,
                         applied,
                         pages,
-                        "commit-failed:${e.message ?: e::class.simpleName}",
+                        "commit-failure",
                     )
                 }
                 hasCommittedPage = true

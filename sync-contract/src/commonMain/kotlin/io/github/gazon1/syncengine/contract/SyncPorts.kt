@@ -122,8 +122,27 @@ public interface SyncStorage {
      * Stores [record] in the dead-letter set for its original [record.scope]
      * while atomically verifying [lease] is still live for the active push
      * cycle [scope] and that [record.scope] is [scope] or the same owner's
-     * account scope. Returns `true` when shelved; returns `false` without
-     * mutating anything when [lease] is no longer live for the active cycle.
+     * account scope.
+     *
+     * For outbound kinds ([DeadLetterKind.RETRY_BUDGET_EXHAUSTED] and
+     * [DeadLetterKind.TERMINAL_OUTBOUND_REJECTION]) the adapter must also
+     * atomically find the outbox record by [SyncDeadLetterRecord.operationId],
+     * verify its scope equals [record.scope], locate the shadow by the outbox
+     * record's documentType/documentId and require
+     * `shadow.inFlightPatchId == record.operationId`. Only when all checks
+     * match may it store the dead letter, remove the outbox record, clear the
+     * in-flight marker and release the claim. When the outbox record, shadow
+     * or marker is missing or mismatched the call returns `false` without
+     * mutating anything.
+     *
+     * For [DeadLetterKind.UNREADABLE_INBOUND] the adapter stores the dead
+     * letter keyed by the inbound event id and must not look up or remove an
+     * outbound outbox record, modify a shadow or touch outbound claims; the
+     * two identifier spaces are unrelated.
+     *
+     * Returns `true` when shelved; returns `false` without mutating anything
+     * when [lease] is no longer live for the active cycle or when the outbound
+     * compare-before-shelve guard does not match.
      */
     public suspend fun shelve(
         scope: SyncScope,

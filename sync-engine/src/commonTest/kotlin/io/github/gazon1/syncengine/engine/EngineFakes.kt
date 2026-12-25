@@ -2,6 +2,7 @@ package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.ApplyOutcome
 import io.github.gazon1.syncengine.contract.CursorCheckpoint
+import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
@@ -319,16 +320,42 @@ internal class InMemoryStorage : SyncStorage {
             return false
         }
         requireAdmittedScope(scope, record.scope)
-        val existing = outbox[record.operationId]
-        require(existing == null || existing.scope == record.scope) {
-            "dead-letter scope ${record.scope} does not match stored outbox scope ${existing?.scope}"
+        when (record.kind) {
+            DeadLetterKind.UNREADABLE_INBOUND -> {
+                // Inbound dead letters are keyed by event id, which is a different
+                // identifier space from outbound patch ids. Never touch outbound
+                // outbox rows, shadows or claims here.
+                shelveCalls += record
+                deadLetters += record
+                return true
+            }
+
+            DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
+            DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
+            -> {
+                // Compare-before-shelve: the outbox record must still exist with
+                // the advertised scope and its shadow must still hold this exact
+                // patch as the in-flight marker.
+                val existing = outbox[record.operationId] ?: return false
+                if (existing.scope != record.scope) return false
+                val key =
+                    shadowKey(
+                        existing.scope,
+                        existing.patch.documentType,
+                        existing.patch.documentId,
+                    )
+                val shadow = shadows[key] ?: return false
+                if (shadow.inFlightPatchId != record.operationId) return false
+
+                shelveCalls += record
+                deadLetters += record
+                outbox.remove(record.operationId)
+                shadows[key] = shadow.copy(inFlightPatchId = null)
+                claimed.remove(record.operationId)
+                claimLeases.remove(record.operationId)
+                return true
+            }
         }
-        shelveCalls += record
-        deadLetters += record
-        outbox.remove(record.operationId)
-        claimed.remove(record.operationId)
-        claimLeases.remove(record.operationId)
-        return true
     }
 
     fun seedOutbox(record: SyncOutboxRecord) {
