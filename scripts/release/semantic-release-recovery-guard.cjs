@@ -51,7 +51,7 @@ function detectRecovery(context) {
     const env = context.env || process.env;
     const envMode = env.RELEASE_MODE;
 
-    if (envMode === "recovery" || envMode === "normal") {
+    if (envMode === "recovery" || envMode === "normal" || envMode === "completed") {
         const targetSha = env.RELEASE_TARGET_SHA;
         if (!targetSha) {
             throw new Error(`RELEASE_MODE=${envMode} requires RELEASE_TARGET_SHA`);
@@ -77,7 +77,7 @@ function detectRecovery(context) {
             );
         }
         if (
-            envMode === "recovery" &&
+            envMode !== "normal" &&
             env.RELEASE_VERSION &&
             state.version !== env.RELEASE_VERSION
         ) {
@@ -89,7 +89,9 @@ function detectRecovery(context) {
         if (head !== state.checkoutSha) {
             throw new Error(`HEAD ${head} is not the resolved release commit ${state.checkoutSha}`);
         }
-        if (envMode === "normal") {
+        if (envMode === "normal" || envMode === "completed") {
+            // A completed release is never published a second time: the release commit and
+            // its tag already exist, so there is nothing to recover.
             return null;
         }
         return {

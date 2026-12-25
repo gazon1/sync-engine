@@ -141,11 +141,13 @@ push to main
    |
    +-- release        : .github/workflows/semantic-release.yml (publish: true)
           |
-          +-- resolve the release state (normal or recovery)
+          +-- resolve the release state (normal, recovery or completed)
           +-- verify the release state again immediately before the release
           +-- semantic-release: version, changelog, release commit, tag (deploy key),
           |                     GitHub Release (workflow token)
           +-- verify the tag from clean external JitPack consumers (JVM and Android)
+
+verify-release.yml (manual): verify an already published tag again, without publishing
 ```
 
 The release job is the only publishing path. It exists only for a push to `main`, it needs the
@@ -308,9 +310,13 @@ The release is designed to be safe to rerun:
   accepts exactly one commit on top of the verified CI commit whose message is
   `chore(release): X.Y.Z [skip ci]`, whose `gradle.properties` version is `X.Y.Z` and whose tag
   does not exist yet. Every other shape - an unrelated commit, several commits, a wrong message,
-  a version mismatch, an existing tag - is rejected;
+  a version mismatch - is rejected;
 * the recovery run reuses the existing release commit and changelog entry instead of creating a
-  second one.
+  second one;
+* if the tag exists and points at that release commit, the release is **completed**: the run
+  publishes nothing and only verifies the published release again. The state resolves to the
+  release commit even when `main` moved on afterwards, because a later commit does not change
+  the release contract. A tag that points at another commit is rejected.
 
 To recover manually:
 
@@ -320,11 +326,39 @@ To recover manually:
    node scripts/release/semantic-release-release-state.cjs resolve --target-sha <the CI sha>
    ```
 
-   The output states whether the state is `normal` or `recovery`.
+   The output states whether the state is `normal`, `recovery` or `completed`.
 2. If the state is `recovery`, rerun the release job of the push that produced the release commit
    (or rerun `npx semantic-release` locally on that commit with the same `RELEASE_*` variables
    that the workflow sets).
 3. Never delete or move an existing release tag. The recovery path refuses to touch one.
+
+### Verifying a published release again
+
+A release is only as good as its verification. The publication verifies the tag it published
+right after the release, but that verification can fail for a reason that is not a defect of the
+release itself: a JitPack outage, a rate limit, a consumer proof that has to be repeated. Two
+paths cover that case, and neither of them publishes anything:
+
+* **rerun the release run.** A rerun of a failed release run resolves the state as `completed`,
+  skips the publication, checks that the GitHub Release of the tag exists and verifies the tag
+  from clean JitPack consumers again. Note that a rerun uses the workflow file of the original
+  commit, so this path exists only for releases whose workflow file already knows the
+  `completed` state;
+* **verify the tag manually.** The `Verify a published release` workflow
+  (`.github/workflows/verify-release.yml`) takes the tag as its only input and runs exactly the
+  same consumer proof:
+
+  ```bash
+  gh workflow run verify-release.yml --repo gazon1/sync-engine -f tag=v0.2.0
+  ```
+
+  The workflow checks out the tag, resolves the published coordinates from `https://jitpack.io`
+  only, compiles and tests the JVM and the Android consumer and verifies every resolved
+  classpath. It has a read-only token and no release credential.
+
+The first published release, `v0.2.0`, was verified this way after the publication run hit a
+JitPack rate limit (`HTTP 429`) in its post-release verification; the artifacts of the tag
+resolve and the consumer tests pass.
 
 ## Troubleshooting
 
@@ -335,7 +369,9 @@ To recover manually:
 | `the migration baseline tag v0.1.0 is missing` | the baseline tag was not pushed | create it as described above |
 | `origin/main ... is neither the verified commit ... nor a single release commit` | `main` moved while the release was in flight, or an unrelated commit was pushed | rerun the pipeline on the new tip; the release of the old commit is intentionally dropped |
 | `release commit ... names version X but its gradle.properties version is Y` | the release commit was edited by hand | fix the commit or reset `main` to the verified CI commit and rerun |
-| `tag vX.Y.Z already exists` | the tag was created outside the pipeline | keep the tag, investigate the tag's commit; never move it |
+| `release tag vX.Y.Z points at ..., not at the release commit ...` | the tag was created outside the pipeline or points at another commit | keep the tag, investigate the tag's commit; never move it |
+| `the tag vX.Y.Z exists but its GitHub release is missing` | the publication died between the tag and the GitHub Release | create the release with `gh release create vX.Y.Z --generate-notes` and rerun the workflow |
+| JitPack answers `HTTP 429 Too Many Requests` | JitPack rate-limited the verification | wait and verify the tag again with the `Verify a published release` workflow; the release itself is unaffected |
 | JitPack build fails | the build of the tag failed on JitPack | read `https://jitpack.io/com/github/gazon1/sync-engine/<tag>/build.log`, fix the build, publish a new version - tags are immutable |
 | the consumer resolves a stale version | the version was cached | rerun the consumer with `--refresh-dependencies` |
 
@@ -361,6 +397,10 @@ The same script can be run by hand against any tag:
 ```bash
 JITPACK_VERSION=<tag> scripts/test-jitpack-consumer.sh
 ```
+
+The same proof runs in CI: the publication verifies the tag it published, and the
+`Verify a published release` workflow verifies an already published tag on demand (see
+"Verifying a published release again").
 
 ## Scope
 

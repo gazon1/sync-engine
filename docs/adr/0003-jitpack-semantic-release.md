@@ -49,10 +49,12 @@ adapted, not redesigned. The relevant differences between the two repositories a
    with a repository-scoped deploy key, the GitHub Release is created with `contents: write`. A
    manual run is a dry run. The release state is resolved and verified again immediately before
    the release, so a rerun is idempotent and an unfinished release is recovered instead of
-   duplicated.
+   duplicated. A release whose tag already exists is resolved as *completed*: it is verified
+   again, never published a second time.
 7. **A release is not valid until an external consumer resolved it.** The release workflow
    verifies the published tag from a standalone Gradle build that resolves the artifacts from
-   `https://jitpack.io` only.
+   `https://jitpack.io` only. A published tag can be verified again on demand by the
+   `Verify a published release` workflow, which publishes nothing and needs no credential.
 8. **The API stays pre-stable.** The version policy is documented, but a published version is a
    distribution coordinate, not a compatibility promise; the version number `1.0.0` alone does
    not declare the API stable. That decision belongs to issue #10.

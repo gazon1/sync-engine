@@ -163,10 +163,11 @@ jobs:
           install: true
       - name: Install the release toolchain
         run: npm ci
-      # Resolve whether this run is the normal publication of github.sha or the recovery of
+      # Resolve whether this run is the normal publication of github.sha, the recovery of
       # exactly one release commit that @semantic-release/git already pushed before the tag
-      # was created. Anything else (an arbitrary commit, several commits, a bad release
-      # message, version mismatch, or an existing tag) fails closed in the shared resolver.
+      # was created, or a completed release whose tag exists and only has to be verified.
+      # Anything else (an arbitrary commit, several commits, a bad release message, a version
+      # mismatch, or a tag that points at another commit) fails closed in the shared resolver.
       - name: Resolve release state
         id: release-state
         env:
@@ -175,8 +176,9 @@ jobs:
           set -euo pipefail
           node scripts/release/semantic-release-release-state.cjs resolve \
             --target-sha "$TARGET_SHA" >> "$GITHUB_OUTPUT"
-      # A recovery must continue from the existing release commit; running semantic-release
-      # from the old github.sha would try to create the release commit a second time.
+      # A recovery or a completed release must continue from the existing release commit;
+      # running semantic-release from the old github.sha would try to create the release
+      # commit a second time.
       - name: Check out the verified or recovery commit
         env:
           CHECKOUT_SHA: ${{ steps.release-state.outputs.checkout_sha }}
@@ -206,7 +208,10 @@ jobs:
       # commit and changelog entry (recovery), creates and pushes the immutable vX.Y.Z tag,
       # and creates the GitHub Release with the generated notes.
       # JitPack builds the tag on demand; no follow-up Actions workflow is needed.
+      # A completed release (the release commit and its tag already exist) is never published
+      # a second time: the run only verifies it.
       - name: Create the release
+        if: steps.release-state.outputs.mode != 'completed'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_MODE: ${{ steps.release-state.outputs.mode }}
@@ -215,6 +220,22 @@ jobs:
           RELEASE_CHECKOUT_SHA: ${{ steps.release-state.outputs.checkout_sha }}
           RELEASE_VERSION: ${{ steps.release-state.outputs.version }}
         run: npx semantic-release
+      # A completed release was published by an earlier run. Its GitHub Release must exist;
+      # if it does not, the publication is incomplete and the run says so instead of
+      # publishing a second version.
+      - name: Ensure the GitHub release exists
+        if: steps.release-state.outputs.mode == 'completed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release-state.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            echo "the GitHub release $RELEASE_TAG exists"
+            exit 0
+          fi
+          echo "::error::the tag $RELEASE_TAG exists but its GitHub release is missing; create it with 'gh release create $RELEASE_TAG --generate-notes' and rerun this workflow"
+          exit 1
       # The tag is the consumer contract, so verify it from clean external Gradle consumers
       # right after semantic-release publishes it. The verification covers both documented
       # JitPack coordinates, compiles JVM/Android main and test sources, resolves every

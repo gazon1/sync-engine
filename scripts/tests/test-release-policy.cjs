@@ -320,6 +320,9 @@ async function main() {
         assert.match(workflow, /RELEASE_MAIN_TIP:/);
         assert.match(workflow, /RELEASE_CHECKOUT_SHA:/);
         assert.match(workflow, /RELEASE_VERSION:/);
+        // A release that is already published is verified, never published a second time.
+        assert.match(workflow, /if: steps\.release-state\.outputs\.mode != 'completed'/);
+        assert.match(workflow, /name: Ensure the GitHub release exists/);
         const resolveIndex = workflow.indexOf("semantic-release-release-state.cjs resolve");
         const checkoutIndex = workflow.indexOf("git checkout --detach");
         const verifyIndex = workflow.indexOf("semantic-release-release-state.cjs verify");
@@ -347,6 +350,29 @@ async function main() {
             workflow,
             /RELEASE_APP|create-github-app-token|Maven Central|SONATYPE|SIGNING_|packages: write/
         );
+    });
+
+    await test("a published release can be verified again without publishing anything", () => {
+        const workflow = read(".github/workflows/verify-release.yml");
+        assert.match(workflow, /workflow_dispatch:/);
+        assert.match(workflow, /contents: read/);
+        // The verification writes nothing: it is not a second publication path.
+        assert.doesNotMatch(workflow, /contents: write/);
+        assert.doesNotMatch(workflow, /semantic-release|RELEASE_DEPLOY_KEY|deploy key/);
+        // Only a release tag may be verified, and the tag is the checkout.
+        assert.ok(
+            workflow.includes("'^v[0-9]+\\.[0-9]+\\.[0-9]+$'"),
+            "the verification must accept a release tag only"
+        );
+        assert.match(workflow, /ref: \$\{\{ inputs\.tag \}\}/);
+        // The proof is the same one the publication runs.
+        assert.match(workflow, /JITPACK_VERSION="\$RELEASE_TAG" scripts\/test-jitpack-consumer\.sh/);
+        assert.match(workflow, /socketTimeout=300000/);
+        // The retry path is documented, not only implemented.
+        const releasing = read("docs/releasing.md");
+        assert.match(releasing, /verify-release\.yml/);
+        assert.match(releasing, /completed/);
+        assert.match(read("docs/ci.md"), /verify-release\.yml/);
     });
 
     await test("the release publishes with a repository-scoped deploy key", () => {
@@ -691,6 +717,73 @@ async function main() {
                 propertiesBefore
             );
             assert.equal(repo.git(["status", "--porcelain"]), "");
+        } finally {
+            repo.cleanup();
+        }
+    });
+
+    await test("a completed release is resolved as completed and never published twice", () => {
+        const repo = createReleaseFixture();
+        try {
+            repo.commit("feat: add the first feature");
+            const target = repo.git(["rev-parse", "HEAD"]);
+
+            const release = repo.release();
+            assert.equal(release.status, 0, `${release.stdout}\n${release.stderr}`);
+            const releaseCommit = repo.git(["rev-parse", "HEAD"]);
+            assert.equal(repo.git(["rev-parse", "v0.2.0"]), releaseCommit);
+
+            // The release exists: the state is completed, not a recovery.
+            const resolved = repo.runState("resolve", ["--target-sha", target]);
+            assert.equal(resolved.status, 0, resolved.stderr);
+            assert.match(resolved.stdout, /^mode=completed$/m);
+            assert.match(resolved.stdout, /^version=0\.2\.0$/m);
+            assert.match(resolved.stdout, /^tag=v0\.2\.0$/m);
+            const state = Object.fromEntries(
+                resolved.stdout
+                    .trim()
+                    .split("\n")
+                    .map((line) => line.split("="))
+            );
+            assert.equal(
+                state.checkout_sha,
+                releaseCommit,
+                "the verification runs on the release commit"
+            );
+
+            // The state is verified again immediately before the verification, exactly as
+            // the workflow does it before a publication.
+            const verified = repo.runState("verify", [
+                "--target-sha", target,
+                "--expected-mode", state.mode,
+                "--expected-main-tip", state.main_tip,
+                "--expected-checkout-sha", state.checkout_sha,
+                "--expected-version", state.version,
+            ]);
+            assert.equal(verified.status, 0, verified.stderr);
+
+            // Later commits on main do not change the release contract: the release commit
+            // and its tag still carry the release.
+            repo.commit("docs: describe the release process");
+            repo.git(["push", "-q", "origin", "main"]);
+            const afterDocs = repo.runState("resolve", ["--target-sha", target]);
+            assert.equal(afterDocs.status, 0, afterDocs.stderr);
+            const docsState = Object.fromEntries(
+                afterDocs.stdout
+                    .trim()
+                    .split("\n")
+                    .map((line) => line.split("="))
+            );
+            assert.equal(docsState.mode, "completed");
+            assert.equal(docsState.checkout_sha, releaseCommit);
+            assert.notEqual(docsState.main_tip, releaseCommit);
+
+            // A tag that points at another commit is not a completed release of this commit.
+            repo.git(["tag", "-f", "v0.2.0", target]);
+            repo.git(["push", "-q", "--force", "origin", "refs/tags/v0.2.0"]);
+            const broken = repo.runState("resolve", ["--target-sha", target]);
+            assert.notEqual(broken.status, 0, "a tag on another commit must be rejected");
+            assert.match(`${broken.stdout}\n${broken.stderr}`, /points at/);
         } finally {
             repo.cleanup();
         }
