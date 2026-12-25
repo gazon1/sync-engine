@@ -150,6 +150,45 @@ class PullPhaseTest {
         }
 
     @Test
+    fun commitFailureWithLeaseMessageWhileLeaseCurrentReturnsHeldAndKeepsCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+            store.commitThrows = RuntimeException("lease write failed")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("commit-failed:lease write failed", result.reasonCode)
+            assertEquals(1, result.applied)
+            assertEquals(1, store.commitCount)
+            assertEquals(0, store.staleRejections)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
+    fun commitFailureAfterIncarnationChangeReturnsScopeGoneAndKeepsCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(testEvent("e1"), next = "c1", hasMore = false))
+            applier.onApply = { store.liveLease = lease2 }
+            store.commitThrows = RuntimeException("storage write failed")
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.SCOPE_GONE, result.status)
+            assertEquals("commit-failed:storage write failed", result.reasonCode)
+            assertEquals(1, result.applied)
+            assertEquals(1, store.commitCount)
+            assertEquals(0, store.staleRejections)
+            assertEquals(SyncCursor("c0"), store.committed)
+        }
+
+    @Test
     fun noLiveLeaseAtCaptureReturnsScopeGone() =
         runTest {
             val transport = InMemoryTransport()
@@ -196,7 +235,7 @@ class PullPhaseTest {
         }
 
     @Test
-    fun hasMoreWithoutNextCursorFailsWithoutApplyingCommittingOrRefetching() =
+    fun hasMoreWithoutNextCursorHoldsWithoutApplyingCommittingOrRefetching() =
         runTest {
             val transport = InMemoryTransport()
             val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
@@ -205,7 +244,7 @@ class PullPhaseTest {
 
             val result = phase(transport, store, applier).run(testScope)
 
-            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals(PullStatus.HELD, result.status)
             assertEquals("invalid-page:has-more-without-next-cursor", result.reasonCode)
             assertEquals(0, result.applied)
             assertEquals(1, result.pages)
@@ -223,7 +262,7 @@ class PullPhaseTest {
         }
 
     @Test
-    fun finalPageWithEventsWithoutNextCursorFailsWithoutApplyingOrCommitting() =
+    fun finalPageWithEventsWithoutNextCursorHoldsWithoutApplyingOrCommitting() =
         runTest {
             val transport = InMemoryTransport()
             val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
@@ -232,7 +271,7 @@ class PullPhaseTest {
 
             val result = phase(transport, store, applier).run(testScope)
 
-            assertEquals(PullStatus.FAILED, result.status)
+            assertEquals(PullStatus.HELD, result.status)
             assertEquals("invalid-page:events-without-next-cursor", result.reasonCode)
             assertEquals(1, result.received)
             assertEquals(0, result.applied)
@@ -343,6 +382,48 @@ class PullPhaseTest {
             assertEquals(1, store.commitCount)
             assertEquals(SyncCursor("c1"), store.committed)
             assertEquals(1, transport.pullCalls.size)
+        }
+
+    @Test
+    fun emptyPageWithHasMoreAndAdvancingCursorFetchesNextPage() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(next = "c1", hasMore = true))
+            transport.pullPages.add(page(testEvent("e1"), next = "c2", hasMore = false))
+
+            val result = phase(transport, store, applier).run(testScope)
+
+            assertEquals(PullStatus.COMMITTED, result.status)
+            assertEquals(1, result.received)
+            assertEquals(1, result.applied)
+            assertEquals(2, result.pages)
+            assertEquals(listOf("c0", "c1"), transport.pullCalls.map { it.first!!.value })
+            assertEquals(2, store.commitCount)
+            assertEquals(SyncCursor("c2"), store.committed)
+            assertEquals(listOf("e1"), applier.calls.map { it.event.eventId })
+        }
+
+    @Test
+    fun emptyPageWithHasMoreAndMaxPagesReachedHoldsCommittedCursor() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = lease1, initialCursor = SyncCursor("c0"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            transport.pullPages.add(page(next = "c1", hasMore = true))
+
+            val result = phase(transport, store, applier, maxPages = 1).run(testScope)
+
+            assertEquals(PullStatus.HELD, result.status)
+            assertEquals("page-limit-reached", result.reasonCode)
+            assertEquals(0, result.received)
+            assertEquals(0, result.applied)
+            assertEquals(1, result.pages)
+            assertTrue(applier.calls.isEmpty())
+            assertEquals(1, transport.pullCalls.size)
+            assertEquals(1, store.commitCount)
+            assertEquals(SyncCursor("c1"), store.committed)
         }
 
     @Test

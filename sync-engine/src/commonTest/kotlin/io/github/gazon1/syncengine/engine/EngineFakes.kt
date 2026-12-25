@@ -203,14 +203,16 @@ internal class InMemoryStorage : SyncStorage {
             val expectedMarker = expectedInFlightPatchIds[patchId]
 
             val markerMatches =
-                shadow == null ||
-                    shadow.inFlightPatchId == null ||
+                record != null &&
+                    shadow != null &&
+                    expectedMarker != null &&
                     shadow.inFlightPatchId == expectedMarker
 
             if (!markerMatches) {
-                // Compare-before-settlement guard: an older response must not confirm
-                // or clear a newer in-flight patch. The adapter's conditional UPDATE
-                // matched no rows; leave shadow and outbox untouched for this outcome.
+                // Compare-before-settlement guard: the matching outbox record,
+                // shadow and exact expected in-flight marker must all exist. The
+                // adapter's conditional UPDATE matched no rows; leave shadow, outbox
+                // and retry state untouched for this outcome.
                 guardedSkips += patchId
                 continue
             }

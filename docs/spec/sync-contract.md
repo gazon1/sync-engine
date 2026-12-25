@@ -1,6 +1,6 @@
 # Sync Contract Specification
 
-- Status: Proposed for implementation
+- Status: Implemented foundation; public API not frozen
 - Issue: https://github.com/gazon1/sync-engine/issues/3
 - Source baseline: https://github.com/gazon1/sing/tree/1a8914b5bdeb5adb428a70e70c1113abdea68743
 - Governing decisions: SingularityApp #3747 and docs/decisions/2026-12-18-the-sync-core-is-two-modules.md
@@ -45,7 +45,7 @@ public interface SyncScopeLease
 - Empty profileId account-scope meaning is resolved by the consumer adapter, not engine.
 - A push cycle may include pending same-owner account-scope records together with active-profile records in one combined batch; records of other owners and non-account profiles are never included. When account-scope inclusion is requested, profile records are followed by same-owner account-scope records, each retaining its own `SyncOutboxRecord.scope`.
 - nodeId is stable consumer-provided HLC node identity; library does not generate/register it.
-- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, outbox claim/release, dead-letter shelving, push settlement and cursor commit. In a push cycle the captured lease must remain live for the active profile scope and any same-owner account scope included in that cycle; stale cycles after scope deletion/recreation or account switch cannot mutate any involved scope or use a newer session.
+- SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, outbox claim/release, dead-letter shelving, push settlement and cursor commit. Lease equality is value-based over the immutable incarnation token: repeated representations of the same token must compare equal, tokens for different incarnations must compare unequal, and callers must not rely on reference identity. The token contents are never inspected and the lease is not an authorization credential. In a push cycle the captured lease must remain live for the active profile scope and any same-owner account scope included in that cycle; stale cycles after scope deletion/recreation or account switch cannot mutate any involved scope or use a newer session. The same captured lease is used for pull event application and cursor commit.
 - Server identity comes exclusively from authenticated transport session. No transport API accepts ownerId/profileId as authorization override; adapters must not serialize local owner/profile IDs as server identity.
 
 ## 4. Generic document and lossless values
@@ -76,7 +76,7 @@ public sealed interface SyncValue {
 }
 \`\`\`
 
-Absent map key means missing field; SyncValue.Null means explicit null. Number.raw is validated canonical decimal text and must preserve precision (never round-trip through Double). Arrays/objects are recursive. Object key order is not semantically significant. JSON and Protobuf codecs map to this algebra; JsonElement is not public API.
+Absent map key means missing field; SyncValue.Null means explicit null. Number.raw is validated canonical decimal text and must preserve precision (never round-trip through Double). The complete accepted grammar is `-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`: optional minus sign only (no plus sign), integer part either a single `0` or a non-zero digit followed by digits (no leading zeros), optional fraction with `.` and at least one digit, optional exponent `e`/`E` with optional `+`/`-` and at least one digit. The whole string must match; whitespace, leading/trailing junk, underscores, hexadecimal, `NaN`/`Infinity`, bare dots and missing exponent digits are rejected deterministically with `IllegalArgumentException`. Raw text is preserved exactly and is never normalized, reformatted or converted through floating-point or arbitrary-precision numeric parsing. Arrays/objects are recursive. Object key order is not semantically significant. JSON and Protobuf codecs map to this algebra; JsonElement is not public API.
 
 Preserve protocol operations as distinct types:
 
@@ -188,6 +188,12 @@ Push batch scope semantics:
 - Accepted/Conflict outcomes settle the shadow in the record's scope; retryable/ambiguous outcomes preserve patch identity, original scope and attempt budget; terminal rejection and retry-budget exhaustion file dead letters under the record's original scope.
 - Partial outcomes in one mixed batch settle independently and never mix shadow, outbox, dead-letter or claim partitions. Stale lease and stale release cannot mutate any involved scope or clear claims owned by a newer incarnation.
 
+Settlement marker identity:
+- `expectedInFlightPatchIds` maps each claimed patch id to the exact expected `SyncShadowRecord.inFlightPatchId` value for that sent patch; the current engine uses the submitted patch id as that marker.
+- `recordScopes` maps the same patch id to the original outbox record scope. A patch id must uniquely identify one outbox record within the mixed batch; ambiguous duplicate patch ids across scopes are invalid.
+- Compare-before-settlement identifies the target shadow by `(recordScopes[patchId] scope, documentType, documentId)` of the matching outbox record, then requires both outbox record and shadow to exist and `shadow.inFlightPatchId == expectedInFlightPatchIds[patchId]` exactly. A missing outbox record, missing shadow, missing expected-map entry, null marker or unequal marker is not a match.
+- On mismatch the outcome is skipped without changing shadow, outbox, attempt, retry or dead-letter state; other outcomes in the same batch still settle independently.
+
 ## 7. Pull apply and cursor checkpoint
 
 \`\`\`kotlin
@@ -214,8 +220,12 @@ Rules:
 5. Crash after apply but before commit causes replay; event application must be idempotent or detect prior application.
 6. Apply and commit validate the same scope incarnation lease. The consumer `SyncEventApplier` adapter must atomically verify the supplied lease against the active incarnation of the scope in the same transaction or atomic boundary that applies one event, returning `ScopeGone` without changing any state when stale; checking the lease and applying the event as separate unprotected operations is not allowed. There is no page-wide transaction across handlers and cursor persistence. Stale cycles cannot mutate or advance cursor after profile deletion/recreation or account switch.
 7. hasMore causes another fetch from the newly committed cursor; never commit a cursor covering an unsafe/unprocessed suffix.
-8. A page with `hasMore == true` must provide a `nextCursor` different from the cursor used to request it. A page containing events must also provide a `nextCursor` different from the cursor used to request it, regardless of `hasMore`: a null `nextCursor` invalidates the page without applying or committing, and a repeated cursor is no progress and holds the last committed cursor without applying or committing. An empty final page with a null or repeated `nextCursor` completes successfully without writing the cursor; an empty page that reports an advancing `nextCursor` commits it even when `hasMore == false`. The engine never derives a cursor from `SyncEvent` content; the consumer transport adapter must translate the authoritative server page position into `nextCursor`.
+8. Invalid page and cursor/null/progress matrix: `nextCursor == null` means no cursor advancement, not an initial position. An empty terminal page (`hasMore == false`, no events) with a null or repeated `nextCursor` completes `COMMITTED` without writing the cursor. A page with `hasMore == true` must provide a non-null advancing `nextCursor`; a page containing events must provide an advancing `nextCursor` regardless of `hasMore`. Null cursor with `hasMore == true` returns `HELD` with stable code `invalid-page:has-more-without-next-cursor`; null cursor with events returns `HELD` with `invalid-page:events-without-next-cursor`; repeated cursor when `hasMore == true` or events exist returns `HELD` with `invalid-page:no-cursor-progress`. Invalid pages apply no events, commit no cursor, perform no refetch, and never report `COMMITTED`. An empty page with an advancing `nextCursor` commits it even when `hasMore == false`; with `hasMore == true` it commits and continues to the next page. The engine never derives a cursor from `SyncEvent` content; the consumer transport adapter translates the authoritative server page position into `nextCursor`.
 9. Reaching the per-cycle page bound while hasMore is still true holds the last safely committed cursor with a stable page-limit reason; it never reports COMMITTED and does not fetch again in that cycle.
+10. After `cursorStore.commit` throws an ordinary `Exception`, the engine decides lifecycle from `cursorStore.isLeaseCurrent(scope, lease)` using the captured lease only: stale lease returns `SCOPE_GONE`, current lease returns `HELD`. Exception message text is never interpreted for scope liveness; the cursor remains unchanged in either case.
+11. Validation ownership: the contract validates structural values/identifiers; the transport adapter validates wire decoding, transport-data correctness and authenticated session binding; the engine validates page structural invariants, cursor progress and safe progression; `SyncEventApplier` owns application-specific validation, document supportability and business rules. `Corrupt`, `Unsupported`, `RetryableFailure` and `ScopeGone` hold the cursor; no separate validator port exists.
+
+`PullResult` status semantics: `COMMITTED` means all processed events were safe and the cycle completed (an empty terminal page may complete without a cursor write); `HELD` covers invalid pages/cursor progress, unsafe event outcomes, page-limit exhaustion and commit failure with a current lease; `FAILED` is reserved for fetch failure before any commit; `SCOPE_GONE` covers missing/stale lease or applier `ScopeGone`, with no allowed mutation or commit.
 
 ## 8. Required ports
 
@@ -272,9 +282,63 @@ public interface SyncDiagnostics {
 }
 \`\`\`
 
-SyncDiagnosticEvent is a typed, payload-free event containing cycle/operation correlation IDs, stage, outcome, optional duration and stable reason code. Never include credentials, raw document payloads or personal data.
+The exact diagnostics declarations are:
 
-SyncDiagnostics.record is observational: an exception from a diagnostics observer must not change push, pull or cycle results, trigger recursive reporting, or mask transport, storage, settlement or cancellation failures.
+\`\`\`kotlin
+public data class SyncDiagnosticEvent(
+    val cycleId: String?,
+    val operationId: String?,
+    val stage: SyncDiagnosticStage,
+    val outcome: SyncDiagnosticOutcome,
+    val durationNanos: Long? = null,
+    val reasonCode: String? = null,
+) {
+    init {
+        require(cycleId == null || cycleId.isNotBlank()) {
+            "cycleId must be null or non-blank"
+        }
+        require(operationId == null || operationId.isNotBlank()) {
+            "operationId must be null or non-blank"
+        }
+        require(durationNanos == null || durationNanos >= 0) {
+            "durationNanos must be null or non-negative"
+        }
+        require(reasonCode == null || reasonCode.isNotBlank()) {
+            "reasonCode must be null or non-blank"
+        }
+    }
+}
+
+public enum class SyncDiagnosticStage {
+    CYCLE,
+    COORDINATION,
+    ENQUEUE,
+    CLAIM,
+    PUSH,
+    SETTLE,
+    PULL,
+    APPLY,
+    COMMIT,
+    SCOPE,
+    HLC,
+}
+
+public enum class SyncDiagnosticOutcome {
+    STARTED,
+    SUCCEEDED,
+    FAILED,
+    RETRYING,
+    CANCELLED,
+    HELD,
+    SKIPPED,
+    SUPERSEDED,
+    UNKNOWN,
+}
+\`\`\`
+
+`SyncDiagnosticEvent` is an in-process, payload-free, non-serializable DTO. `cycleId` and `operationId` are optional opaque correlation ids traceable only within the in-process runtime; they must never encode or contain owner/profile ids, credentials, document ids, raw document payloads or personal data. `stage` and `outcome` use exactly the enums above; `durationNanos` is optional non-negative elapsed duration from a monotonic clock; `reasonCode` is optional stable non-blank diagnostic code. Never include credentials, raw document payloads or personal data.
+
+`SyncDiagnostics.record` is observational and must not block on I/O or recursively trigger sync work. An ordinary `Exception` thrown by a diagnostics observer is isolated: it must not change push, pull or cycle results, trigger recursive reporting, or mask transport, storage, settlement or cancellation failures. Fatal `Error`s (for example `AssertionError`) are not suppressed and propagate.
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
@@ -290,7 +354,7 @@ Port ownership:
 
 - enqueueWithShadow is ONE atomic storage operation and joins the consumer's existing UnitOfWork. Local entity mutation + outbox row + shadow marker commit or roll back together.
 - Sing core-database remains owner of same Room database/schema. No second DB or migration merely for extraction.
-- Push settlement compares expected in-flight patch ID before changing confirmed shadow. Older response cannot confirm or clear newer in-flight patch.
+- Push settlement compares the exact expected in-flight marker from `expectedInFlightPatchIds[patchId]` before changing confirmed shadow, using the original scope from `recordScopes[patchId]` and the matching outbox record's document identity. The outbox record, shadow and expected marker must exist and match exactly; missing/mismatched state skips that outcome without mutating shadow, outbox, attempt, retry or dead-letter state. An older response cannot confirm or clear a newer in-flight patch.
 - Preserve current guarded settlement behavior. Do not claim stronger crash atomicity: Sing currently performs guarded DAO settlement operations separately. Making settlement atomic is a separate hardening change.
 - Claim release on cancellation/failure must not lose outbox operation or stable patch ID. A release carrying a stale lease must be a no-op and must not release claims belonging to a recreated scope or newer incarnation; genuine storage failures still propagate.
 - One push cycle may batch active-profile and same-owner account-scope records in one request; records of other owners and non-account profiles are excluded and each record's original scope survives claim, settlement, retry, dead-letter and release.
@@ -327,12 +391,14 @@ Also keep in Sing: SyncRunner auth/session/settings, SyncRepositoryImpl and Sync
 
 Contract commonTest:
 - recursive values round-trip; explicit null differs from absent;
-- decimal precision preserved;
+- decimal precision preserved; exact canonical decimal grammar accepted/rejected;
 - SET/UNSET/APPEND/REMOVE remain distinct;
-- invalid identifiers and duplicate IDs rejected.
+- invalid identifiers and duplicate IDs rejected;
+- repeated representations of the same lease incarnation compare equal by value; different incarnations compare unequal;
+- diagnostic event validates correlation ids, duration and reason code.
 
 Engine commonTest, deterministic fakes/clocks and no sleeps:
-- stale in-flight response cannot confirm newer shadow;
+- stale in-flight response cannot confirm newer shadow; missing shadow/outbox, null/mismatched marker and mixed-scope stale responses skip without altering retry or neighbor state;
 - same document ID in different scopes remains isolated;
 - profile and same-owner account-scope records travel in one push batch, while other owners and non-account profiles are excluded;
 - account-scope accepted settlement updates account-scope shadow; terminal/retry-exhausted account records dead-letter under original scope; mixed partial results preserve identity, scope and attempts;
@@ -341,9 +407,11 @@ Engine commonTest, deterministic fakes/clocks and no sleeps:
 - three dead-letter categories remain distinct;
 - cancellation releases claims without losing work;
 - unsafe pull outcome holds cursor; safe outcomes permit commit;
-- non-empty pull pages require an advancing nextCursor before apply; empty terminal pages without progress complete without a cursor write;
+- invalid pull page/cursor matrix returns HELD with stable reason without apply/commit/refetch; empty terminal page without progress completes without cursor write; empty page with advancing cursor commits; maxPages with hasMore holds committed prefix;
+- commit failure after lease change returns SCOPE_GONE, ordinary failure with current lease returns HELD regardless of exception text, cursor unchanged;
 - crash after apply before commit replays idempotently;
 - old lease after scope deletion/recreation prevents apply/commit;
+- diagnostics observer ordinary Exception is isolated and fatal Error propagates;
 - wall-clock jumps do not affect monotonic timeout; persisted timestamps use wall clock;
 - single-flight triggers coalesce and cycles never overlap.
 
@@ -355,6 +423,6 @@ No app document types, allowlists, merge policies, account/profile policy, auth,
 
 JSON and Protobuf are codec/transport adapter concerns, not public contract types. Both must pass equivalent behavioral scenarios.
 
-## 13. #3 completion gate
+## 13. Specification completion gate
 
-Reviewers verify: every public declaration matches this document; dependency graph is exactly section 1; forbidden types do not leak; transaction/lifecycle semantics are represented; source mapping guides mechanical extraction; no stronger atomicity is claimed; no production orchestration, persistence, transport adapter or behavior change is implemented in this spec-only issue.
+Reviewers verify: every public declaration matches this document; dependency graph is exactly section 1; forbidden types do not leak; transaction/lifecycle semantics are represented; source mapping guides mechanical extraction; no stronger atomicity is claimed. This specification was produced as a spec-only issue; the implementation foundation lives in `:sync-contract` and `:sync-engine`.

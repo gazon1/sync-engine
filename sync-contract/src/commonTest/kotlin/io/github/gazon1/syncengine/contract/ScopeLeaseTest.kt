@@ -4,6 +4,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
+import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 
 class ScopeLeaseTest {
@@ -67,4 +68,23 @@ class ScopeLeaseTest {
         assertEquals(first, first)
         assertNotEquals<SyncScopeLease>(first, second)
     }
+
+    @Test
+    fun repeatedRepresentationsOfSameLeaseIncarnationAreValueEqual() =
+        runTest {
+            val first = TestLease("incarnation-1")
+            val second = TestLease("incarnation-1")
+            assertNotSame(first, second)
+            assertEquals<SyncScopeLease>(first, second)
+
+            val store =
+                FakeCursorStore(liveLease = first, initialCursor = SyncCursor("c0"))
+            val checkpoint = store.capture(testScope)!!
+            store.liveLease = second
+            store.commit(checkpoint, SyncCursor("c1"))
+            assertEquals(SyncCursor("c1"), store.committed)
+
+            val applier = RecordingApplier(liveLease = second)
+            assertEquals(ApplyOutcome.Applied, applier.apply(testScope, first, testEvent()))
+        }
 }

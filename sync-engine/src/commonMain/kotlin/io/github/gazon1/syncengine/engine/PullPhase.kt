@@ -21,12 +21,17 @@ public const val DEFAULT_PULL_PAGE_LIMIT: Int = 100
 
 /** Outcome status of a pull phase. */
 public enum class PullStatus {
-    /** Every event in the processed prefix was safe and the cursor committed. */
+    /**
+     * Every processed event was safe and the cycle completed; an empty terminal
+     * page without cursor progress may complete without writing the cursor.
+     */
     COMMITTED,
 
     /**
-     * The cursor was held at the last safe checkpoint; a page was invalid, unsafe,
-     * continued beyond the page limit, or commit failed.
+     * The cursor was held at the last safe checkpoint; a page was invalid
+     * (including null/non-advancing cursor progress), an event outcome was
+     * unsafe, the page limit was reached with more pages remaining, or a commit
+     * failed while the lease remained current.
      */
     HELD,
 
@@ -135,7 +140,7 @@ public class PullPhase(
             if (page.hasMore) {
                 if (page.nextCursor == null) {
                     return PullResult(
-                        PullStatus.FAILED,
+                        PullStatus.HELD,
                         received,
                         applied,
                         pages,
@@ -156,7 +161,7 @@ public class PullPhase(
             if (page.events.isNotEmpty()) {
                 if (page.nextCursor == null) {
                     return PullResult(
-                        PullStatus.FAILED,
+                        PullStatus.HELD,
                         received,
                         applied,
                         pages,
@@ -223,11 +228,9 @@ public class PullPhase(
                     throw cancellation
                 } catch (e: Exception) {
                     // Commit did not land. Events are applied; the cursor is not
-                    // advanced, so a later cycle replays idempotently. A stale lease
-                    // means the scope is gone.
-                    val stale =
-                        e.message?.contains("lease", ignoreCase = true) == true ||
-                            !cursorStore.isLeaseCurrent(scope, lease)
+                    // advanced, so a later cycle replays idempotently. Only the
+                    // store's lease check decides whether the scope is gone.
+                    val stale = !cursorStore.isLeaseCurrent(scope, lease)
                     return PullResult(
                         if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                         received,
