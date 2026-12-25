@@ -11,6 +11,7 @@ import io.github.gazon1.syncengine.contract.SyncCursorStore
 import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
+import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
@@ -30,7 +31,7 @@ internal data class ShadowKey(
 internal data class SettleCall(
     val scope: SyncScope,
     val outcomes: List<PushOutcome>,
-    val expectedMarkers: Map<String, String>,
+    val expectedMarkers: Map<String, SyncInFlightMarker>,
     val recordScopes: Map<String, SyncScope>,
     val lease: SyncScopeLease,
 )
@@ -171,7 +172,7 @@ internal class InMemoryStorage : SyncStorage {
     override suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightPatchIds: Map<String, String>,
+        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
@@ -179,7 +180,7 @@ internal class InMemoryStorage : SyncStorage {
             SettleCall(
                 scope = scope,
                 outcomes = outcomes,
-                expectedMarkers = expectedInFlightPatchIds,
+                expectedMarkers = expectedInFlightMarkers,
                 recordScopes = recordScopes,
                 lease = lease,
             )
@@ -206,7 +207,7 @@ internal class InMemoryStorage : SyncStorage {
                         ),
                     ]
                 }
-            val expectedMarker = expectedInFlightPatchIds[patchId]
+            val expectedMarker = expectedInFlightMarkers[patchId]?.value
 
             val markerMatches =
                 record != null &&
