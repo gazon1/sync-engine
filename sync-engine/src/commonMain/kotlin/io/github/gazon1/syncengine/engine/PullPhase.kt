@@ -113,7 +113,7 @@ public class PullPhase(
                     transport.pull(cursor, pageLimit, lease)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     if (!cursorStore.isLeaseCurrent(scope, lease)) {
                         return PullResult(
                             PullStatus.SCOPE_GONE,
@@ -140,46 +140,9 @@ public class PullPhase(
 
             received += page.events.size
 
-            if (page.hasMore) {
-                if (page.nextCursor == null) {
-                    return PullResult(
-                        PullStatus.HELD,
-                        received,
-                        applied,
-                        pages,
-                        "invalid-page:has-more-without-next-cursor",
-                    )
-                }
-                if (page.nextCursor == cursor) {
-                    return PullResult(
-                        PullStatus.HELD,
-                        received,
-                        applied,
-                        pages,
-                        "invalid-page:no-cursor-progress",
-                    )
-                }
-            }
-
-            if (page.events.isNotEmpty()) {
-                if (page.nextCursor == null) {
-                    return PullResult(
-                        PullStatus.HELD,
-                        received,
-                        applied,
-                        pages,
-                        "invalid-page:events-without-next-cursor",
-                    )
-                }
-                if (page.nextCursor == cursor) {
-                    return PullResult(
-                        PullStatus.HELD,
-                        received,
-                        applied,
-                        pages,
-                        "invalid-page:no-cursor-progress",
-                    )
-                }
+            val invalidReason = invalidPageReason(page, cursor)
+            if (invalidReason != null) {
+                return PullResult(PullStatus.HELD, received, applied, pages, invalidReason)
             }
 
             val stop = applyPage(scope, lease, page.events) { applied++ }
@@ -234,7 +197,7 @@ public class PullPhase(
                     cursorStore.commit(checkpoint, nextCursor)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     // Commit did not land. Events are applied; the cursor is not
                     // advanced, so a later cycle replays idempotently. Only the
                     // store's lease check decides whether the scope is gone.
@@ -264,6 +227,21 @@ public class PullPhase(
         }
 
         return PullResult(PullStatus.COMMITTED, received, applied, pages)
+    }
+
+    private fun invalidPageReason(
+        page: PullPage,
+        cursor: SyncCursor?,
+    ): String? {
+        if (page.hasMore) {
+            if (page.nextCursor == null) return "invalid-page:has-more-without-next-cursor"
+            if (page.nextCursor == cursor) return "invalid-page:no-cursor-progress"
+        }
+        if (page.events.isNotEmpty()) {
+            if (page.nextCursor == null) return "invalid-page:events-without-next-cursor"
+            if (page.nextCursor == cursor) return "invalid-page:no-cursor-progress"
+        }
+        return null
     }
 
     /** The first event that could not be safely applied, paired with its outcome. */

@@ -22,9 +22,9 @@
 
 ## Engineering
 
-- Use JDK 21 and the checked-in Gradle Wrapper.
-- Follow Kotlin coding conventions and `.editorconfig`.
+- Use JDK 21 and the checked-in Gradle Wrapper; external CLI tool pins live in `mise.toml`.
+- Follow Kotlin coding conventions and `.editorconfig`. ktlint CLI owns formatting; Detekt owns semantic analysis.
 - Prefer `kotlin.test` and deterministic fakes; avoid wall-clock sleeps in concurrency tests.
 - Add tests with every behavior change.
-- Run `./gradlew build check spotlessCheck detekt` when possible and report checks not run.
+- Run `make check` (or `./gradlew build check`, `./gradlew detektAll`, `python3 scripts/ktlint-lint.py --require`, and the workflow checks `python3 scripts/pkl-workflows.py check`, `python3 scripts/pkl-workflows.py test`, `python3 scripts/check-action-pins.py`) when possible and report checks not run.
 - Do not commit or push changes automatically.

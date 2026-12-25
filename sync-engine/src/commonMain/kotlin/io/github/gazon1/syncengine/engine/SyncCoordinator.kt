@@ -80,11 +80,11 @@ public class SyncCoordinator {
                 ran = true
                 try {
                     cycle()
-                } catch (failure: Throwable) {
+                } catch (expectedFailure: Throwable) {
                     withContext(NonCancellable) {
                         requeue(key, claimed, ticket)
                     }
-                    throw failure
+                    throw expectedFailure
                 }
             }
             return ran

@@ -1,0 +1,69 @@
+// Tests of the shared workflow policy helpers and action lock rendering.
+amends "pkl:test"
+
+import "pkl:test" as T
+
+import "../lib/ActionsLock.pkl" as ActionsLock
+
+import "../lib/Policy.pkl" as Policy
+
+local function artifact(uploadName: String, uploadPath: String, days: Int?): Policy.ArtifactUpload =
+  new Policy.ArtifactUpload {
+    artifactName = uploadName
+    path = uploadPath
+    retentionDays = days
+  }
+
+facts {
+  ["the default checkout leaves no credential behind"] {
+    Policy.checkout().uses == "actions/checkout"
+    Policy.checkout().with["persist-credentials"] == false
+    Policy.checkoutWithName("Checkout repository").name == "Checkout repository"
+    Policy.checkoutWithName("Checkout repository").with["persist-credentials"] == false
+    Policy.checkoutWithCondition("github.ref == 'refs/heads/main'").`if` == "github.ref == 'refs/heads/main'"
+  }
+
+  ["the setup steps use the expected actions"] {
+    Policy.setupJdk().uses == "actions/setup-java"
+    Policy.setupJdk().with["java-version"] == "21"
+    Policy.setupJdk().with["distribution"] == "temurin"
+    Policy.setupGradle().uses == "gradle/actions/setup-gradle"
+    Policy.setupMise().uses == "jdx/mise-action"
+    Policy.setupMise().with["install"] == true
+    Policy.setupAndroidSdk().name == "Ensure Android platform 36"
+  }
+
+  ["an artifact upload states its retention and missing-file policy"] {
+    Policy.uploadArtifact(artifact("test-results", "build/test-results/", 7)).uses == "actions/upload-artifact"
+    Policy.uploadArtifact(artifact("test-results", "build/test-results/", 7)).with["name"] == "test-results"
+    Policy.uploadArtifact(artifact("test-results", "build/test-results/", 7)).with["path"] == "build/test-results/"
+    Policy.uploadArtifact(artifact("test-results", "build/test-results/", 7)).with["if-no-files-found"] == "warn"
+    Policy.uploadArtifact(artifact("test-results", "build/test-results/", 7)).with["retention-days"] == 7
+    Policy.uploadArtifact(artifact("test-results", "build/test-results/", null)).with.getOrNull("retention-days") == null
+  }
+
+  ["an artifact upload rejects invalid names, paths and retention"] {
+    T.catchOrNull(() -> Policy.uploadArtifact(artifact("", "build/", 7))) != null
+    T.catchOrNull(() -> Policy.uploadArtifact(artifact("x", "", 7))) != null
+    T.catchOrNull(() -> Policy.uploadArtifact(artifact("x", "build/", 0))) != null
+    T.catchOrNull(() -> Policy.uploadArtifact(artifact("x", "build/", -1))) != null
+  }
+
+  ["a reading workflow gets least privilege"] {
+    Policy.readOnlyPermissions().contents == "read"
+    Policy.readOnlyPermissions().contents == "write" == false
+  }
+
+  ["per-ref concurrency names the ref and can be cancelled"] {
+    Policy.perRefConcurrency("build", true).group == "build-${{ github.ref }}"
+    Policy.perRefConcurrency("build", true).`cancel-in-progress` == true
+    Policy.perRefConcurrency("release", false).`cancel-in-progress` == false
+  }
+
+  ["every locked action renders and an unknown one fails"] {
+    ActionsLock.renderUses("actions/checkout") != null
+    ActionsLock.renderUses(null) == null
+    T.catchOrNull(() -> ActionsLock.renderUses("example/not-locked")) != null
+    ActionsLock.renderUses("./.github/actions/local") == "./.github/actions/local"
+  }
+}

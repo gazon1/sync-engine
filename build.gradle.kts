@@ -1,3 +1,6 @@
+import org.gradle.api.Task
+import org.gradle.api.tasks.testing.Test
+
 plugins {
     base
     alias(libs.plugins.kotlin.multiplatform) apply false
@@ -5,30 +8,59 @@ plugins {
     alias(libs.plugins.android.kmp.library) apply false
     alias(libs.plugins.detekt) apply false
     alias(libs.plugins.dokka) apply false
-    alias(libs.plugins.spotless) apply false
     alias(libs.plugins.kover)
 }
 
 group = "io.github.gazon1.syncengine.aggregator"
 
+fun isDetektSourceSetTask(task: Task): Boolean =
+    task.name.startsWith("detekt") &&
+        task.name.endsWith("SourceSet") &&
+        !task.name.startsWith("detektBaseline")
+
 dependencies {
     kover(project(":sync-contract"))
     kover(project(":sync-engine"))
-    kover(project(":examples"))
 }
 
 subprojects {
-    apply(plugin = "com.diffplug.spotless")
-    configure<com.diffplug.gradle.spotless.SpotlessExtension> {
-        kotlin {
-            target("src/**/*.kt")
-            ktlint()
+    plugins.withId("dev.detekt") {
+        extensions.configure<dev.detekt.gradle.extensions.DetektExtension> {
+            config.setFrom(rootProject.file("detekt.yml"))
+            buildUponDefaultConfig = true
+            parallel = true
         }
-        kotlinGradle {
-            target("*.gradle.kts")
-            ktlint()
+
+        tasks.matching { it.name == "detekt" }.configureEach {
+            dependsOn(project.tasks.matching { isDetektSourceSetTask(it) })
         }
     }
+
+    tasks.withType<Test>().configureEach {
+        outputs.cacheIf { false }
+    }
+}
+
+tasks.register<Exec>("ktlintCheck") {
+    group = "verification"
+    description = "Checks Kotlin and Gradle Kotlin DSL formatting with the standalone ktlint CLI."
+    commandLine("python3", "scripts/ktlint-lint.py", "--require")
+}
+
+tasks.register<Exec>("ktlintFormat") {
+    group = "formatting"
+    description = "Formats Kotlin and Gradle Kotlin DSL sources with the standalone ktlint CLI."
+    commandLine("python3", "scripts/ktlint-lint.py", "--format")
+}
+
+tasks.register("detektAll") {
+    group = "verification"
+    description = "Runs Detekt over every registered source set of the production modules."
+    dependsOn(
+        listOf(":sync-contract", ":sync-engine").map { path ->
+            project(path).tasks.matching { isDetektSourceSetTask(it) }
+        },
+    )
 }
 
 kover {
@@ -36,6 +68,14 @@ kover {
         total {
             xml
             html
+            verify {
+                rule {
+                    // Baseline on the current suite: ~95% line coverage across
+                    // the production modules; 85% leaves room while catching
+                    // a real coverage regression.
+                    minBound(85)
+                }
+            }
         }
     }
 }

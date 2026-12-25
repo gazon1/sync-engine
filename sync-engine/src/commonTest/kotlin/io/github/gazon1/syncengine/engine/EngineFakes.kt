@@ -12,7 +12,6 @@ import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
-import io.github.gazon1.syncengine.contract.SyncPatch
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncScopedPatch
@@ -68,6 +67,13 @@ internal class InMemoryStorage : SyncStorage {
         private set
     private var claimsLease: SyncScopeLease? = null
     private val claimLeases = mutableMapOf<String, SyncScopeLease>()
+
+    private fun isStaleLease(lease: SyncScopeLease): Boolean {
+        val live = liveLease
+        val liveStale = live != null && live != lease
+        val claimsStale = claimsLease != null && claimsLease != lease
+        return liveStale || claimsStale
+    }
 
     fun shadowKey(
         scope: SyncScope,
@@ -179,11 +185,7 @@ internal class InMemoryStorage : SyncStorage {
             )
         settleException?.let { throw it }
         beforeSettle?.invoke()
-        val live = liveLease
-        if (
-            (live != null && live != lease) ||
-            (claimsLease != null && claimsLease != lease)
-        ) {
+        if (isStaleLease(lease)) {
             staleSettleRejections++
             return
         }
@@ -290,11 +292,7 @@ internal class InMemoryStorage : SyncStorage {
         beforeRelease?.invoke()
         releaseCalls += scope to recordScopes.keys
         releaseScopes += recordScopes
-        val live = liveLease
-        if (
-            (live != null && live != lease) ||
-            (claimsLease != null && claimsLease != lease)
-        ) {
+        if (isStaleLease(lease)) {
             staleReleaseRejections++
             return
         }
@@ -320,11 +318,7 @@ internal class InMemoryStorage : SyncStorage {
         lease: SyncScopeLease,
     ): Boolean {
         beforeShelve?.invoke()
-        val live = liveLease
-        if (
-            (live != null && live != lease) ||
-            (claimsLease != null && claimsLease != lease)
-        ) {
+        if (isStaleLease(lease)) {
             staleShelveRejections++
             return false
         }

@@ -11,15 +11,20 @@ Thanks for helping improve Sync Engine.
 
 ## Build and checks
 
-Use JDK 21 and the checked-in Gradle Wrapper.
+Use JDK 21, the checked-in Gradle Wrapper, and the pinned CLI tools from `mise.toml`.
 
 ```bash
+mise install
 ./gradlew build
 ./gradlew check
-./gradlew spotlessCheck detekt
+./gradlew detektAll
+python3 scripts/ktlint-lint.py --require
 ```
 
-Apply formatting with `./gradlew spotlessApply`.
+Apply formatting with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
+Run `make check` for the full local verification set, including workflow parity and contract tests.
+When changing GitHub Actions, edit the Pkl source under `.github/pkl/workflows/` and run `make workflows`,
+`make workflows-check` and `make workflows-test`.
 
 ## Pull requests
 

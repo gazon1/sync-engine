@@ -36,16 +36,25 @@ See [contract specification](docs/spec/sync-contract.md), [architecture overview
 
 ## Build
 
-Requirements: JDK 21. The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
+Requirements: JDK 21 and [mise](https://mise.jdx.dev/) for the pinned CLI tools (`ktlint`, Pkl, `actionlint`, ShellCheck, `yamllint`).
+The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
 
 ```bash
+mise install
 ./gradlew build
 ./gradlew check
-./gradlew spotlessCheck detekt
-./gradlew koverXmlReport koverHtmlReport
+./gradlew detektAll
+python3 scripts/ktlint-lint.py --require
+./gradlew :koverXmlReport :koverHtmlReport :koverVerify
 ```
 
-Format Kotlin and Gradle Kotlin DSL with `./gradlew spotlessApply`.
+Coverage is aggregated only for the production modules (`:sync-contract` and `:sync-engine`).
+
+Format Kotlin and Gradle Kotlin DSL with `python3 scripts/ktlint-lint.py --format` (or `./gradlew ktlintFormat`).
+Run `make check` to run the local equivalent of the CI verification lanes.
+
+GitHub Actions workflows are generated from Pkl sources under `.github/pkl/`; edit the source and run `make workflows`.
+See [workflow sources](docs/architecture/workflow-sources.md).
 
 ## Supported targets
 

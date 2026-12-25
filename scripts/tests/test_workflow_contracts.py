@@ -1,0 +1,517 @@
+"""Contracts of the generated GitHub Actions workflows.
+
+The workflows under `.github/workflows/` are generated from the Pkl sources
+under `.github/pkl/`. These tests read the generated YAML (through the same
+Pkl YAML reader the generator uses) and assert the observable contracts:
+triggers, permissions, concurrency, timeouts, required lane names, action pin
+coverage, and generated-file parity.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+PKL_DIR = ROOT / ".github" / "pkl"
+INDEX = PKL_DIR / "index.pkl"
+GENERATOR = ROOT / "scripts" / "pkl-workflows.py"
+LOCK_FILE = PKL_DIR / "actions.lock.yml"
+DOCUMENTS_MODULE = PKL_DIR / "lib" / "WorkflowDocuments.pkl"
+
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+LOCK_ENTRY_PATTERN = re.compile(
+    r"^\s*- uses: (?P<base>\S+)@(?P<sha>[0-9a-f]{40}) # (?P<version>\S+)\s*$",
+)
+MARKER = "__workflow_file__"
+
+_DOCUMENTS: dict[str, dict] | None = None
+
+
+def load_generator():
+    spec = importlib.util.spec_from_file_location("pkl_workflows", GENERATOR)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def declared_sources() -> set[str]:
+    text = INDEX.read_text(encoding="utf-8")
+    return set(re.findall(r'\["(workflows/[^"]+\.yml)"\]', text))
+
+
+def pkl_documents(files: list[pathlib.Path]) -> dict[str, dict]:
+    generator = load_generator()
+    binary, version = generator.pkl_binary()
+    expected = generator.pinned_pkl_version()
+    if version != expected:
+        raise RuntimeError(f"Pkl CLI is {version}, expected {expected} from mise.toml")
+
+    parts: list[str] = []
+    for path in files:
+        relative = path.relative_to(ROOT)
+        parts.append(f"---\n{MARKER}: {relative}\n---\n")
+        parts.append(path.read_text(encoding="utf-8"))
+        parts.append("\n")
+    result = subprocess.run(
+        [binary, "eval", "--project-dir", str(ROOT / ".github"), "-f", "json", str(DOCUMENTS_MODULE)],
+        cwd=ROOT,
+        input="".join(parts),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"Pkl YAML decode failed:\n{result.stdout}\n{result.stderr}")
+    parsed = json.loads(result.stdout or "[]")
+    documents: dict[str, dict] = {}
+    current: str | None = None
+    for document in parsed:
+        if isinstance(document, dict) and MARKER in document:
+            current = str(document[MARKER])
+        elif isinstance(document, dict) and current is not None:
+            documents[current] = document
+    return documents
+
+
+def all_documents() -> dict[str, dict]:
+    global _DOCUMENTS
+    if _DOCUMENTS is None:
+        _DOCUMENTS = pkl_documents(sorted(WORKFLOWS_DIR.glob("*.yml")))
+    return _DOCUMENTS
+
+
+def workflow(name: str) -> dict:
+    return all_documents()[f".github/workflows/{name}"]
+
+
+def triggers(document: dict) -> dict:
+    return document[True] if True in document else document["on"]
+
+
+def steps_of(document: dict, job: str) -> list[dict]:
+    return document["jobs"][job].get("steps") or []
+
+
+def commands(document: dict, job: str) -> list[str]:
+    return [step.get("run", "") for step in steps_of(document, job) if step.get("run")]
+
+
+def uses_of(document: dict) -> list[str]:
+    found: list[str] = []
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "uses" and isinstance(value, str):
+                    found.append(value)
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(document)
+    return found
+
+
+def action_base(value: str) -> str:
+    return value.partition("@")[0]
+
+
+class GeneratedFileSetTest(unittest.TestCase):
+    def test_every_committed_workflow_has_a_source(self) -> None:
+        committed = {f"workflows/{path.name}" for path in WORKFLOWS_DIR.glob("*.yml")}
+        self.assertEqual([], sorted(committed - declared_sources()))
+
+    def test_every_source_produces_a_committed_workflow(self) -> None:
+        committed = {f"workflows/{path.name}" for path in WORKFLOWS_DIR.glob("*.yml")}
+        self.assertEqual([], sorted(declared_sources() - committed))
+
+    def test_every_committed_workflow_is_generated(self) -> None:
+        for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            self.assertTrue(
+                path.read_text(encoding="utf-8").startswith("# Generated from Pkl. DO NOT EDIT."),
+                f"{path.name} is not marked as generated",
+            )
+
+
+class GenerationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.generator = load_generator()
+
+    def test_committed_workflows_match_sources(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(GENERATOR), "check"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_policy_tests_pass(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(GENERATOR), "test"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_two_generations_are_byte_identical(self) -> None:
+        binary, _ = self.generator.pkl_binary()
+        with tempfile.TemporaryDirectory(prefix="workflow-contract-") as temporary:
+            root = pathlib.Path(temporary)
+            first = self.generator.evaluate(binary, root / "first")
+            second = self.generator.evaluate(binary, root / "second")
+            first_files = {path.name: path.read_bytes() for path in sorted(first.glob("*.yml"))}
+            second_files = {path.name: path.read_bytes() for path in sorted(second.glob("*.yml"))}
+        self.assertTrue(first_files)
+        self.assertEqual(first_files, second_files)
+
+    def test_stale_workflow_is_detected_without_touching_the_tree(self) -> None:
+        binary, _ = self.generator.pkl_binary()
+        with tempfile.TemporaryDirectory(prefix="workflow-stale-") as temporary:
+            root = pathlib.Path(temporary)
+            generated = self.generator.evaluate(binary, root / "generated")
+            workflows = root / "workflows"
+            workflows.mkdir()
+            for path in generated.glob("*.yml"):
+                (workflows / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+            stale = workflows / "build.yml"
+            stale.write_text(stale.read_text(encoding="utf-8") + "\n# stale\n", encoding="utf-8")
+            before = stale.read_text(encoding="utf-8")
+            original_dir = self.generator.WORKFLOWS_DIR
+            try:
+                self.generator.WORKFLOWS_DIR = workflows
+                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(1, self.generator.check(generated))
+            finally:
+                self.generator.WORKFLOWS_DIR = original_dir
+            self.assertEqual(before, stale.read_text(encoding="utf-8"))
+
+
+class BuildWorkflowContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.ci = workflow("build.yml")
+
+    def test_required_triggers(self) -> None:
+        events = triggers(self.ci)
+        self.assertEqual(["pull_request", "push", "workflow_dispatch"], sorted(events))
+        self.assertEqual(["main"], events["push"]["branches"])
+        self.assertIsInstance(events["pull_request"], dict)
+        self.assertIsNone(events["pull_request"].get("paths"))
+        self.assertIsNone(events["pull_request"].get("paths-ignore"))
+
+    def test_job_names_and_timeouts(self) -> None:
+        expected = {
+            "contract-tests": "Contract common tests",
+            "engine-tests": "Engine common tests",
+            "jvm-build": "JVM build",
+            "android-compile": "Android compilation",
+            "static-checks": "Static checks",
+            "ci-gate": "CI gate",
+        }
+        self.assertEqual(list(expected), list(self.ci["jobs"]))
+        for job, body in self.ci["jobs"].items():
+            self.assertEqual(expected[job], body["name"])
+            self.assertIsInstance(body["timeout-minutes"], int)
+            self.assertGreaterEqual(body["timeout-minutes"], 1)
+
+    def test_required_gate_waits_for_all_lanes(self) -> None:
+        gate = self.ci["jobs"]["ci-gate"]
+        self.assertEqual("CI gate", gate["name"])
+        self.assertIn("always()", gate["if"])
+        self.assertEqual(
+            {
+                "contract-tests",
+                "engine-tests",
+                "jvm-build",
+                "android-compile",
+                "static-checks",
+            },
+            set(gate["needs"]),
+        )
+        for lane in gate["needs"]:
+            value = gate["env"][f"{lane.upper().replace('-', '_')}"]
+            self.assertIn(f"needs.{lane}.result", value)
+
+    def test_test_lanes_execute_common_tests_and_verify_report(self) -> None:
+        for job, module in (("contract-tests", "sync-contract"), ("engine-tests", "sync-engine")):
+            runs = commands(self.ci, job)
+            gradle = [run for run in runs if run.startswith("./gradlew")]
+            self.assertEqual(1, len(gradle))
+            self.assertIn(f":{module}:jvmTest", gradle[0])
+            verify = [run for run in runs if "scripts/check-test-results.py" in run]
+            self.assertEqual(1, len(verify))
+            self.assertIn(f"--label {module}", verify[0])
+            self.assertIn(f"{module}/build/test-results/jvmTest", verify[0])
+            uploads = [
+                step
+                for step in steps_of(self.ci, job)
+                if action_base(step.get("uses", "")) == "actions/upload-artifact"
+            ]
+            self.assertEqual(1, len(uploads))
+            with_values = uploads[0]["with"]
+            self.assertIn(f"{module}/build/test-results/jvmTest/", with_values["path"])
+            self.assertIn(f"{module}/build/reports/tests/jvmTest/", with_values["path"])
+            self.assertGreaterEqual(with_values["retention-days"], 1)
+            self.assertIn("always()", uploads[0]["if"])
+
+    def test_jvm_build_lane_builds_targets_without_rerunning_tests(self) -> None:
+        runs = commands(self.ci, "jvm-build")
+        gradle = [run for run in runs if "./gradlew" in run]
+        self.assertEqual(1, len(gradle))
+        for task in (":sync-contract:jvmJar", ":sync-engine:jvmJar", ":examples:assemble"):
+            self.assertIn(task, gradle[0])
+        self.assertNotIn("sync-testkit", gradle[0])
+        self.assertNotIn("jvmTest", gradle[0])
+
+    def test_android_lane_compiles_supported_targets_only(self) -> None:
+        runs = commands(self.ci, "android-compile")
+        gradle = [run for run in runs if "./gradlew" in run]
+        self.assertEqual(1, len(gradle))
+        for module in ("sync-contract", "sync-engine"):
+            self.assertIn(f":{module}:compileAndroidMain", gradle[0])
+        self.assertNotIn("sync-testkit", gradle[0])
+        self.assertNotIn("connectedAndroidTest", gradle[0])
+        self.assertNotIn("ios", gradle[0].lower())
+
+    def test_static_lane_runs_quality_workflow_and_yaml_gates(self) -> None:
+        runs = "\n".join(commands(self.ci, "static-checks"))
+        for expected in (
+            "scripts/ktlint-lint.py --require",
+            "detektAll",
+            "scripts/pkl-workflows.py check",
+            "scripts/pkl-workflows.py test",
+            "scripts/check-action-pins.py",
+            "actionlint",
+            "yamllint",
+            "unittest discover -s scripts/tests",
+        ):
+            self.assertIn(expected, runs)
+
+    def test_every_job_uses_jdk_21_and_gradle(self) -> None:
+        for job_id, job in self.ci["jobs"].items():
+            steps = job.get("steps") or []
+            if job_id == "ci-gate":
+                continue
+            java_steps = [step for step in steps if action_base(step.get("uses", "")) == "actions/setup-java"]
+            self.assertEqual(1, len(java_steps), job_id)
+            self.assertEqual("temurin", java_steps[0]["with"]["distribution"])
+            self.assertEqual("21", str(java_steps[0]["with"]["java-version"]))
+            gradle_steps = [
+                step for step in steps if action_base(step.get("uses", "")) == "gradle/actions/setup-gradle"
+            ]
+            self.assertEqual(1, len(gradle_steps), job_id)
+
+    def test_permissions_and_concurrency(self) -> None:
+        self.assertEqual({"contents": "read"}, self.ci["permissions"])
+        self.assertIn("${{ github.ref }}", self.ci["concurrency"]["group"])
+        self.assertTrue(self.ci["concurrency"]["cancel-in-progress"])
+        for job in self.ci["jobs"].values():
+            self.assertIsNone(job.get("permissions"))
+
+    def test_only_supported_targets_are_configured(self) -> None:
+        for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            document = workflow(path.name)
+            for job in document["jobs"].values():
+                self.assertEqual("ubuntu-latest", job["runs-on"])
+                self.assertNotIn("strategy", job)
+
+
+class SecurityContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.documents = all_documents()
+        cls.lock_entries = cls.lock_file_entries()
+
+    @classmethod
+    def lock_file_entries(cls) -> dict[str, tuple[str, str]]:
+        entries: dict[str, tuple[str, str]] = {}
+        for line in LOCK_FILE.read_text(encoding="utf-8").splitlines():
+            match = LOCK_ENTRY_PATTERN.match(line)
+            if match is not None:
+                base = match.group("base")
+                assert base not in entries, f"duplicate lock entry for {base}"
+                entries[base] = (match.group("sha"), match.group("version"))
+        return entries
+
+    def test_every_third_party_action_is_pinned_to_a_locked_commit(self) -> None:
+        referenced: set[str] = set()
+        checked = 0
+        for name, document in self.documents.items():
+            for value in uses_of(document):
+                if value.startswith("./") or value.startswith("docker://"):
+                    continue
+                checked += 1
+                base, _, reference = value.partition("@")
+                referenced.add(base)
+                self.assertRegex(reference, SHA_PATTERN, f"{name}: {value} is not a commit SHA")
+                self.assertIn(base, self.lock_entries, f"{name}: {base} is missing from the lock file")
+                self.assertEqual(self.lock_entries[base][0], reference, f"{name}: {base} lock mismatch")
+        self.assertGreater(checked, 0)
+        self.assertEqual(set(self.lock_entries), referenced)
+
+    def test_lock_entries_carry_human_readable_versions(self) -> None:
+        self.assertGreater(len(self.lock_entries), 0)
+        for base, (sha, version) in self.lock_entries.items():
+            self.assertRegex(sha, SHA_PATTERN, base)
+            self.assertTrue(version.startswith("v"), f"{base} has no release tag")
+
+    def test_every_checkout_leaves_no_credential(self) -> None:
+        for name, document in self.documents.items():
+            for job_id, job in document["jobs"].items():
+                for step in job.get("steps") or []:
+                    if action_base(step.get("uses", "")) != "actions/checkout":
+                        continue
+                    with_values = step.get("with") or {}
+                    self.assertIs(False, with_values.get("persist-credentials"), f"{name}:{job_id}")
+
+    def test_write_permissions_are_explicit_and_minimal(self) -> None:
+        for name, document in self.documents.items():
+            basename = pathlib.Path(name).name
+            permissions = document.get("permissions") or {}
+            writes = {key: value for key, value in permissions.items() if value == "write"}
+            if basename == "dependency-submission.yml":
+                self.assertEqual({"contents": "write"}, permissions)
+            else:
+                self.assertEqual({}, writes, f"{basename} grants write access at workflow level")
+            for job_id, job in document["jobs"].items():
+                job_permissions = job.get("permissions") or {}
+                job_writes = {key: value for key, value in job_permissions.items() if value == "write"}
+                if basename == "codeql.yml" and job_id == "analyze":
+                    self.assertEqual({"security-events": "write"}, job_writes)
+                else:
+                    self.assertEqual({}, job_writes, f"{basename}:{job_id} grants write access")
+
+    def test_every_workflow_has_per_ref_cancelling_concurrency(self) -> None:
+        for name, document in self.documents.items():
+            concurrency = document.get("concurrency") or {}
+            self.assertIn("${{ github.ref }}", concurrency.get("group", ""), name)
+            self.assertTrue(concurrency.get("cancel-in-progress"), name)
+
+    def test_every_job_has_an_explicit_timeout(self) -> None:
+        for name, document in self.documents.items():
+            for job_id, job in document["jobs"].items():
+                self.assertIsInstance(job.get("timeout-minutes"), int, f"{name}:{job_id}")
+                self.assertGreaterEqual(job["timeout-minutes"], 1, f"{name}:{job_id}")
+
+
+class CoverageWorkflowContractTest(unittest.TestCase):
+    def test_coverage_runs_on_main_and_dispatch_only(self) -> None:
+        document = workflow("coverage.yml")
+        events = triggers(document)
+        self.assertEqual(["push", "workflow_dispatch"], sorted(events))
+        self.assertEqual(["main"], events["push"]["branches"])
+        self.assertEqual({"contents": "read"}, document["permissions"])
+
+    def test_coverage_runs_tests_and_produces_xml_and_html(self) -> None:
+        document = workflow("coverage.yml")
+        run = "\n".join(commands(document, "coverage"))
+        for expected in (
+            ":sync-contract:jvmTest",
+            ":sync-engine:jvmTest",
+            ":koverXmlReport",
+            ":koverHtmlReport",
+            ":koverVerify",
+        ):
+            self.assertIn(expected, run)
+        self.assertNotIn("sync-testkit", run)
+        self.assertNotIn("examples", run)
+        uploads = [
+            step
+            for step in steps_of(document, "coverage")
+            if action_base(step.get("uses", "")) == "actions/upload-artifact"
+        ]
+        self.assertEqual(1, len(uploads))
+        with_values = uploads[0]["with"]
+        self.assertEqual("coverage-report", with_values["name"])
+        self.assertIn("build/reports/kover/", with_values["path"])
+        self.assertNotIn("sync-testkit", with_values["path"])
+        self.assertNotIn("examples", with_values["path"])
+        self.assertGreaterEqual(with_values["retention-days"], 1)
+        self.assertLessEqual(with_values["retention-days"], 30)
+        self.assertIn("always()", uploads[0]["if"])
+
+
+class CodeQLWorkflowContractTest(unittest.TestCase):
+    def test_codeql_triggers(self) -> None:
+        events = triggers(workflow("codeql.yml"))
+        self.assertEqual(["push", "schedule", "workflow_dispatch"], sorted(events))
+        self.assertEqual(["main"], events["push"]["branches"])
+        self.assertEqual(1, len(events["schedule"]))
+        cron = events["schedule"][0]["cron"].split()
+        self.assertEqual(5, len(cron))
+        self.assertIn(cron[4], {"0", "1", "7"})
+        document = workflow("codeql.yml")
+        self.assertEqual({"contents": "read"}, document["permissions"])
+
+    def test_codeql_builds_kmp_modules_before_analysis(self) -> None:
+        document = workflow("codeql.yml")
+        analyze = document["jobs"]["analyze"]
+        self.assertEqual("ubuntu-latest", analyze["runs-on"])
+        self.assertGreaterEqual(analyze["timeout-minutes"], 1)
+        self.assertEqual("write", analyze["permissions"]["security-events"])
+        self.assertEqual("read", analyze["permissions"]["contents"])
+        self.assertEqual("read", analyze["permissions"]["actions"])
+        steps = steps_of(document, "analyze")
+        init = [step for step in steps if action_base(step.get("uses", "")) == "github/codeql-action/init"]
+        self.assertEqual(1, len(init))
+        self.assertEqual("java-kotlin", init[0]["with"]["languages"])
+        self.assertEqual("manual", init[0]["with"]["build-mode"])
+        run = "\n".join(commands(document, "analyze"))
+        for task in (
+            ":sync-contract:compileKotlinJvm",
+            ":sync-engine:compileKotlinJvm",
+            ":sync-contract:compileAndroidMain",
+            ":sync-engine:compileAndroidMain",
+        ):
+            self.assertIn(task, run)
+        analyze_steps = [
+            step for step in steps if action_base(step.get("uses", "")) == "github/codeql-action/analyze"
+        ]
+        self.assertEqual(1, len(analyze_steps))
+
+
+class DependencySubmissionContractTest(unittest.TestCase):
+    def test_dependency_submission_uses_minimal_write_permission(self) -> None:
+        document = workflow("dependency-submission.yml")
+        events = triggers(document)
+        self.assertIn("push", events)
+        self.assertEqual(["main"], events["push"]["branches"])
+        self.assertEqual({"contents": "write"}, document["permissions"])
+
+    def test_dependency_submission_skips_tests_and_device_tasks(self) -> None:
+        document = workflow("dependency-submission.yml")
+        job = document["jobs"]["submit-dependencies"]
+        self.assertGreaterEqual(job["timeout-minutes"], 1)
+        steps = steps_of(document, "submit-dependencies")
+        submission = [
+            step
+            for step in steps
+            if action_base(step.get("uses", "")) == "gradle/actions/dependency-submission"
+        ]
+        self.assertEqual(1, len(submission))
+        self.assertIn("-x test", submission[0]["with"]["additional-arguments"])
+        run = "\n".join(commands(document, "submit-dependencies"))
+        self.assertNotIn("jvmTest", run)
+        self.assertNotIn("connectedAndroidTest", run)
+
+
+if __name__ == "__main__":
+    unittest.main()
