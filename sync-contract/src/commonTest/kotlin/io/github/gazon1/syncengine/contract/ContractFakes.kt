@@ -14,7 +14,10 @@ internal class RecordingStorage : SyncStorage {
     val enqueueCalls: MutableList<Pair<SyncOutboxRecord, SyncShadowRecord>> = mutableListOf()
     val settleCalls: MutableList<Triple<SyncScope, List<PushOutcome>, Map<String, String>>> =
         mutableListOf()
+    val settleRecordScopes: MutableList<Map<String, SyncScope>> = mutableListOf()
+    val settleLeases: MutableList<SyncScopeLease> = mutableListOf()
     val releaseCalls: MutableList<Pair<SyncScope, Set<String>>> = mutableListOf()
+    val releaseRecordScopes: MutableList<Map<String, SyncScope>> = mutableListOf()
     val shelveCalls: MutableList<Pair<SyncScope, SyncDeadLetterRecord>> = mutableListOf()
 
     var claimResult: List<SyncOutboxRecord> = emptyList()
@@ -31,21 +34,29 @@ internal class RecordingStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        includeSameOwnerAccountScope: Boolean,
+        lease: SyncScopeLease,
     ): List<SyncOutboxRecord> = claimResult
 
     override suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        recordScopes: Map<String, SyncScope>,
+        lease: SyncScopeLease,
     ) {
         settleCalls += Triple(scope, outcomes, expectedInFlightPatchIds)
+        settleRecordScopes += recordScopes
+        settleLeases += lease
     }
 
     override suspend fun releaseClaims(
         scope: SyncScope,
-        patchIds: Set<String>,
+        recordScopes: Map<String, SyncScope>,
+        lease: SyncScopeLease,
     ) {
-        releaseCalls += scope to patchIds
+        releaseCalls += scope to recordScopes.keys
+        releaseRecordScopes += recordScopes
     }
 
     override suspend fun loadShadow(
@@ -57,8 +68,10 @@ internal class RecordingStorage : SyncStorage {
     override suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
-    ) {
+        lease: SyncScopeLease,
+    ): Boolean {
         shelveCalls += scope to record
+        return true
     }
 }
 

@@ -2,6 +2,7 @@ package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.ApplyOutcome
 import io.github.gazon1.syncengine.contract.CursorCheckpoint
+import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
@@ -30,6 +31,8 @@ internal data class SettleCall(
     val scope: SyncScope,
     val outcomes: List<PushOutcome>,
     val expectedMarkers: Map<String, String>,
+    val recordScopes: Map<String, SyncScope>,
+    val lease: SyncScopeLease,
 )
 
 internal class InMemoryStorage : SyncStorage {
@@ -41,10 +44,34 @@ internal class InMemoryStorage : SyncStorage {
     val enqueueCalls = mutableListOf<Pair<SyncOutboxRecord, SyncShadowRecord>>()
     val settleCalls = mutableListOf<SettleCall>()
     val releaseCalls = mutableListOf<Pair<SyncScope, Set<String>>>()
+    val releaseScopes = mutableListOf<Map<String, SyncScope>>()
     val shelveCalls = mutableListOf<SyncDeadLetterRecord>()
     val guardedSkips = mutableListOf<String>()
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
+    var liveLease: SyncScopeLease? = null
+    var beforeClaim: (suspend () -> Unit)? = null
+    var beforeSettle: (suspend () -> Unit)? = null
+    var beforeRelease: (suspend () -> Unit)? = null
+    var beforeShelve: (suspend () -> Unit)? = null
+    var onClaim: (suspend () -> Unit)? = null
+    var staleClaimRejections: Int = 0
+        private set
+    var staleSettleRejections: Int = 0
+        private set
+    var staleReleaseRejections: Int = 0
+        private set
+    var staleShelveRejections: Int = 0
+        private set
+    private var claimsLease: SyncScopeLease? = null
+    private val claimLeases = mutableMapOf<String, SyncScopeLease>()
+
+    private fun isStaleLease(lease: SyncScopeLease): Boolean {
+        val live = liveLease
+        val liveStale = live != null && live != lease
+        val claimsStale = claimsLease != null && claimsLease != lease
+        return liveStale || claimsStale
+    }
 
     fun shadowKey(
         scope: SyncScope,
@@ -55,8 +82,40 @@ internal class InMemoryStorage : SyncStorage {
     private fun ShadowKey.matches(scope: SyncScope) =
         ownerId == scope.ownerId && profileId == scope.profileId
 
-    private fun shadowFor(record: SyncOutboxRecord): SyncShadowRecord? =
-        shadows[shadowKey(record.scope, record.patch.documentType, record.patch.documentId)]
+    private fun isAdmittedPushScope(
+        cycleScope: SyncScope,
+        targetScope: SyncScope,
+    ): Boolean =
+        targetScope == cycleScope ||
+            (targetScope.ownerId == cycleScope.ownerId && targetScope.profileId.isEmpty())
+
+    private fun requireAdmittedScope(
+        cycleScope: SyncScope,
+        targetScope: SyncScope,
+    ) {
+        require(isAdmittedPushScope(cycleScope, targetScope)) {
+            "scope $targetScope is not admitted by active push cycle $cycleScope"
+        }
+    }
+
+    private fun requireRecordScopes(
+        cycleScope: SyncScope,
+        recordScopes: Map<String, SyncScope>,
+        patchIds: Collection<String>,
+    ) {
+        for (patchId in patchIds) {
+            val targetScope =
+                recordScopes[patchId]
+                    ?: throw IllegalArgumentException(
+                        "missing record scope for patch $patchId",
+                    )
+            requireAdmittedScope(cycleScope, targetScope)
+            val existing = outbox[patchId]
+            require(existing == null || existing.scope == targetScope) {
+                "record scope $targetScope does not match stored outbox scope ${existing?.scope}"
+            }
+        }
+    }
 
     override suspend fun enqueueWithShadow(
         outbox: SyncOutboxRecord,
@@ -71,12 +130,39 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
+        includeSameOwnerAccountScope: Boolean,
+        lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
-        val batch =
-            outbox.values
-                .filter { it.scope == scope && it.patch.patchId !in claimed }
-                .take(limit)
-        batch.forEach { claimed.add(it.patch.patchId) }
+        beforeClaim?.invoke()
+        val live = liveLease
+        if (live != null && live != lease) {
+            staleClaimRejections++
+            return emptyList()
+        }
+        if (claimsLease != null && claimsLease != lease) {
+            claimed.clear()
+            claimLeases.clear()
+        }
+        claimsLease = lease
+        val profileBatch =
+            outbox.values.filter {
+                it.scope == scope && it.patch.patchId !in claimed
+            }
+        val accountBatch =
+            if (includeSameOwnerAccountScope && scope.profileId.isNotEmpty()) {
+                val accountScope = SyncScope(scope.ownerId, "")
+                outbox.values.filter {
+                    it.scope == accountScope && it.patch.patchId !in claimed
+                }
+            } else {
+                emptyList()
+            }
+        val batch = (profileBatch + accountBatch).take(limit)
+        batch.forEach {
+            claimed.add(it.patch.patchId)
+            claimLeases[it.patch.patchId] = lease
+        }
+        onClaim?.invoke()
         return batch
     }
 
@@ -84,25 +170,53 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         outcomes: List<PushOutcome>,
         expectedInFlightPatchIds: Map<String, String>,
+        recordScopes: Map<String, SyncScope>,
+        lease: SyncScopeLease,
     ) {
-        settleCalls += SettleCall(scope, outcomes, expectedInFlightPatchIds)
+        settleCalls +=
+            SettleCall(
+                scope = scope,
+                outcomes = outcomes,
+                expectedMarkers = expectedInFlightPatchIds,
+                recordScopes = recordScopes,
+                lease = lease,
+            )
         settleException?.let { throw it }
+        beforeSettle?.invoke()
+        if (isStaleLease(lease)) {
+            staleSettleRejections++
+            return
+        }
+        requireRecordScopes(scope, recordScopes, outcomes.map { it.patchId })
+        val targets = outcomes.associate { it.patchId to recordScopes.getValue(it.patchId) }
 
         for (outcome in outcomes) {
             val patchId = outcome.patchId
+            val targetScope = targets.getValue(patchId)
             val record = outbox[patchId]
-            val shadow = record?.let { shadowFor(it) }
+            val shadow =
+                record?.let {
+                    shadows[
+                        shadowKey(
+                            targetScope,
+                            it.patch.documentType,
+                            it.patch.documentId,
+                        ),
+                    ]
+                }
             val expectedMarker = expectedInFlightPatchIds[patchId]
 
             val markerMatches =
-                shadow == null ||
-                    shadow.inFlightPatchId == null ||
+                record != null &&
+                    shadow != null &&
+                    expectedMarker != null &&
                     shadow.inFlightPatchId == expectedMarker
 
             if (!markerMatches) {
-                // Compare-before-settlement guard: an older response must not confirm
-                // or clear a newer in-flight patch. The adapter's conditional UPDATE
-                // matched no rows; leave shadow and outbox untouched for this outcome.
+                // Compare-before-settlement guard: the matching outbox record,
+                // shadow and exact expected in-flight marker must all exist. The
+                // adapter's conditional UPDATE matched no rows; leave shadow, outbox
+                // and retry state untouched for this outcome.
                 guardedSkips += patchId
                 continue
             }
@@ -112,7 +226,7 @@ internal class InMemoryStorage : SyncStorage {
                     if (shadow != null && record != null) {
                         val key =
                             shadowKey(
-                                record.scope,
+                                targetScope,
                                 record.patch.documentType,
                                 record.patch.documentId,
                             )
@@ -124,13 +238,14 @@ internal class InMemoryStorage : SyncStorage {
                     }
                     outbox.remove(patchId)
                     claimed.remove(patchId)
+                    claimLeases.remove(patchId)
                 }
 
                 is PushOutcome.Conflict -> {
                     if (shadow != null && record != null) {
                         val key =
                             shadowKey(
-                                record.scope,
+                                targetScope,
                                 record.patch.documentType,
                                 record.patch.documentId,
                             )
@@ -138,14 +253,16 @@ internal class InMemoryStorage : SyncStorage {
                     }
                     outbox.remove(patchId)
                     claimed.remove(patchId)
+                    claimLeases.remove(patchId)
                 }
 
                 is PushOutcome.RetryableFailure,
                 is PushOutcome.DeliveryUnknown,
                 -> {
                     // Defer for retry: release the claim and record the attempt. The
-                    // patch id and outbox row are preserved.
+                    // patch id, scope and outbox row are preserved.
                     claimed.remove(patchId)
+                    claimLeases.remove(patchId)
                     val existing = outbox[patchId]
                     if (existing != null) {
                         outbox[patchId] = existing.copy(attempt = existing.attempt + 1)
@@ -161,11 +278,24 @@ internal class InMemoryStorage : SyncStorage {
 
     override suspend fun releaseClaims(
         scope: SyncScope,
-        patchIds: Set<String>,
+        recordScopes: Map<String, SyncScope>,
+        lease: SyncScopeLease,
     ) {
-        releaseCalls += scope to patchIds
+        beforeRelease?.invoke()
+        releaseCalls += scope to recordScopes.keys
+        releaseScopes += recordScopes
+        if (isStaleLease(lease)) {
+            staleReleaseRejections++
+            return
+        }
+        requireRecordScopes(scope, recordScopes, recordScopes.keys)
         releaseException?.let { throw it }
-        patchIds.forEach { claimed.remove(it) }
+        recordScopes.keys.forEach { patchId ->
+            if (claimLeases[patchId] == lease) {
+                claimed.remove(patchId)
+                claimLeases.remove(patchId)
+            }
+        }
     }
 
     override suspend fun loadShadow(
@@ -177,11 +307,50 @@ internal class InMemoryStorage : SyncStorage {
     override suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
-    ) {
-        shelveCalls += record
-        deadLetters += record
-        outbox.remove(record.operationId)
-        claimed.remove(record.operationId)
+        lease: SyncScopeLease,
+    ): Boolean {
+        beforeShelve?.invoke()
+        if (isStaleLease(lease)) {
+            staleShelveRejections++
+            return false
+        }
+        requireAdmittedScope(scope, record.scope)
+        when (record.kind) {
+            DeadLetterKind.UNREADABLE_INBOUND -> {
+                // Inbound dead letters are keyed by event id, which is a different
+                // identifier space from outbound patch ids. Never touch outbound
+                // outbox rows, shadows or claims here.
+                shelveCalls += record
+                deadLetters += record
+                return true
+            }
+
+            DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
+            DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
+            -> {
+                // Compare-before-shelve: the outbox record must still exist with
+                // the advertised scope and its shadow must still hold this exact
+                // patch as the in-flight marker.
+                val existing = outbox[record.operationId] ?: return false
+                if (existing.scope != record.scope) return false
+                val key =
+                    shadowKey(
+                        existing.scope,
+                        existing.patch.documentType,
+                        existing.patch.documentId,
+                    )
+                val shadow = shadows[key] ?: return false
+                if (shadow.inFlightPatchId != record.operationId) return false
+
+                shelveCalls += record
+                deadLetters += record
+                outbox.remove(record.operationId)
+                shadows[key] = shadow.copy(inFlightPatchId = null)
+                claimed.remove(record.operationId)
+                claimLeases.remove(record.operationId)
+                return true
+            }
+        }
     }
 
     fun seedOutbox(record: SyncOutboxRecord) {
@@ -199,14 +368,26 @@ internal class InMemoryTransport : SyncTransport {
     var pushGate: CompletableDeferred<Unit>? = null
     var pushHandler: (suspend (List<SyncPatch>) -> PushBatchResult)? = null
     val pushCalls = mutableListOf<List<SyncPatch>>()
+    val pushLeases = mutableListOf<SyncScopeLease>()
 
     var pullException: Throwable? = null
     val pullPages = ArrayDeque<PullPage>()
     val pullCalls = mutableListOf<Pair<SyncCursor?, Int>>()
+    val pullLeases = mutableListOf<SyncScopeLease>()
     var onPull: (suspend (SyncCursor?, Int) -> Unit)? = null
+    var liveLease: SyncScopeLease? = null
 
-    override suspend fun push(patches: List<SyncPatch>): PushBatchResult {
+    override suspend fun push(
+        patches: List<SyncPatch>,
+        lease: SyncScopeLease,
+    ): PushBatchResult {
         pushCalls += patches
+        pushLeases += lease
+        liveLease?.let {
+            if (it != lease) {
+                throw StaleLeaseException("transport lease is no longer live")
+            }
+        }
         pushGate?.await()
         pushException?.let { throw it }
         val handler = pushHandler
@@ -217,8 +398,15 @@ internal class InMemoryTransport : SyncTransport {
     override suspend fun pull(
         cursor: SyncCursor?,
         limit: Int,
+        lease: SyncScopeLease,
     ): PullPage {
         pullCalls += cursor to limit
+        pullLeases += lease
+        liveLease?.let {
+            if (it != lease) {
+                throw StaleLeaseException("transport lease is no longer live")
+            }
+        }
         onPull?.invoke(cursor, limit)
         pullException?.let { throw it }
         return pullPages.removeFirstOrNull() ?: PullPage(emptyList(), null, false)
@@ -242,9 +430,12 @@ internal class InMemoryCursorStore(
     var staleRejections: Int = 0
         private set
     var commitThrows: Throwable? = null
+    var onCapture: (suspend (Int) -> Unit)? = null
+    var onCommit: (suspend (Int) -> Unit)? = null
 
     override suspend fun capture(scope: SyncScope): CursorCheckpoint? {
         captureCount++
+        onCapture?.invoke(captureCount)
         val lease = liveLease ?: return null
         return CursorCheckpoint(scope, committed, lease)
     }
@@ -261,6 +452,7 @@ internal class InMemoryCursorStore(
             throw StaleLeaseException("checkpoint lease is no longer the live scope lease")
         }
         committed = nextCursor
+        onCommit?.invoke(commitCount)
     }
 }
 

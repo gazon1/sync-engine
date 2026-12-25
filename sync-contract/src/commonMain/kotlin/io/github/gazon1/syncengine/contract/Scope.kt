@@ -35,9 +35,16 @@ public data class SyncIdentity(
 
 /**
  * Opaque incarnation/liveness token minted by the consuming adapter. It is
- * carried unchanged through event application and cursor commit so stale
- * cycles after scope deletion/recreation or account switch cannot mutate or
- * advance a recreated scope. The library does not inspect its contents;
- * equality is defined by the consumer's implementation.
+ * carried unchanged through push, pull, event application, storage mutations
+ * and cursor commit so stale cycles after scope deletion/recreation or account
+ * switch cannot mutate or advance a recreated scope. The same captured lease is
+ * used for event application and cursor commit, and for all scopes included in
+ * one push cycle.
+ *
+ * Equality is value-based over the immutable incarnation token: repeated
+ * representations of the same token must compare equal, while tokens for
+ * different incarnations must compare unequal. Callers must not rely on
+ * reference identity. The library never inspects the token contents, and the
+ * lease is not an authorization credential.
  */
 public interface SyncScopeLease

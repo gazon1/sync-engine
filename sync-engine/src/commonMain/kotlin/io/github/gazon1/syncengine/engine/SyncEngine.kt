@@ -49,12 +49,40 @@ public class SyncEngine(
 
         var pushSummary: PushSummary? = null
         var pullResult: PullResult? = null
+        var executed = false
+        var scopeGone = false
 
         val ran =
             coordinator.requestCycle(scope) {
-                pushSummary = pushPhase.run(scope)
-                pullResult = pullPhase.run(scope)
+                val currentScope = scopeProvider.currentScope()
+                if (currentScope == null) {
+                    scopeGone = true
+                    return@requestCycle
+                }
+                if (currentScope != scope) {
+                    return@requestCycle
+                }
+
+                val checkpoint = pullPhase.captureCheckpoint(scope)
+                if (checkpoint == null) {
+                    executed = true
+                    pullResult = PullResult(PullStatus.SCOPE_GONE, 0, 0, 0, "no-live-lease")
+                    return@requestCycle
+                }
+
+                executed = true
+                pushSummary = pushPhase.runWithLease(scope, checkpoint.lease)
+                val scopeAfterPush = scopeProvider.currentScope()
+                if (scopeAfterPush == null) {
+                    scopeGone = true
+                    return@requestCycle
+                }
+                if (scopeAfterPush != scope) {
+                    return@requestCycle
+                }
+                pullResult = pullPhase.run(scope, checkpoint)
             }
+        val completed = ran && executed
 
         val durationNanos =
             if (clock != null && startNanos != null) {
@@ -70,7 +98,7 @@ public class SyncEngine(
                     operationId = null,
                     stage = SyncDiagnosticStage.CYCLE,
                     outcome =
-                        if (ran) {
+                        if (completed) {
                             SyncDiagnosticOutcome.SUCCEEDED
                         } else {
                             SyncDiagnosticOutcome.SKIPPED
@@ -78,14 +106,14 @@ public class SyncEngine(
                     durationNanos = durationNanos,
                 ),
             )
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // Diagnostic observers cannot affect the cycle result.
         }
 
-        return if (ran) {
-            SyncCycleResult.Ran(pushSummary, pullResult, durationNanos)
-        } else {
-            SyncCycleResult.Coalesced
+        return when {
+            completed -> SyncCycleResult.Ran(pushSummary, pullResult, durationNanos)
+            scopeGone && !executed -> SyncCycleResult.NoScope
+            else -> SyncCycleResult.Coalesced
         }
     }
 }

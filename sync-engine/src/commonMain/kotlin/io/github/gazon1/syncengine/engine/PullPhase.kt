@@ -1,6 +1,7 @@
 package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.ApplyOutcome
+import io.github.gazon1.syncengine.contract.CursorCheckpoint
 import io.github.gazon1.syncengine.contract.DeadLetterKind
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
@@ -20,12 +21,18 @@ public const val DEFAULT_PULL_PAGE_LIMIT: Int = 100
 
 /** Outcome status of a pull phase. */
 public enum class PullStatus {
-    /** Every event in the processed prefix was safe and the cursor committed. */
+    /**
+     * Every processed event was safe and the cycle completed; an empty terminal
+     * page without cursor progress may complete without writing the cursor.
+     */
     COMMITTED,
 
     /**
-     * The cursor was held at the last safe checkpoint; a page was invalid, unsafe,
-     * continued beyond the page limit, or commit failed.
+     * The cursor was held at the last safe checkpoint; a page was invalid
+     * (including null/non-advancing cursor progress), an event outcome was
+     * unsafe, the page limit was reached with more pages remaining, a commit
+     * failed while the lease remained current, or a fetch failed after at least
+     * one page had already been committed in this cycle.
      */
     HELD,
 
@@ -52,8 +59,9 @@ public data class PullResult(
  *
  * Apply and commit are separate; there is no page-wide transaction over arbitrary
  * handlers. A crash after apply but before commit replays the same events, so the
- * applier must be idempotent. Both apply and commit validate the captured scope
- * incarnation lease.
+ * applier must be idempotent. [SyncEventApplier] applies each event while atomically
+ * validating the captured scope incarnation lease in its own transaction; commit
+ * validates the same captured lease.
  */
 public class PullPhase(
     private val transport: SyncTransport,
@@ -64,60 +72,77 @@ public class PullPhase(
     private val pageLimit: Int = DEFAULT_PULL_PAGE_LIMIT,
     private val maxPages: Int = 100,
 ) {
+    init {
+        require(pageLimit > 0) { "pageLimit must be positive: $pageLimit" }
+        require(maxPages > 0) { "maxPages must be positive: $maxPages" }
+    }
+
     /**
      * Runs one pull cycle for [scope]. The lease is the captured checkpoint lease;
      * [externalLease] is not required because the checkpoint carries the live lease.
      */
     public suspend fun run(scope: SyncScope): PullResult {
         val checkpoint =
-            cursorStore.capture(scope)
+            captureCheckpoint(scope)
                 ?: return PullResult(PullStatus.SCOPE_GONE, 0, 0, 0, "no-live-lease")
+        return run(scope, checkpoint)
+    }
 
+    internal suspend fun captureCheckpoint(scope: SyncScope): CursorCheckpoint? =
+        cursorStore.capture(scope)
+
+    internal suspend fun run(
+        scope: SyncScope,
+        checkpoint: CursorCheckpoint,
+    ): PullResult {
         val lease: SyncScopeLease = checkpoint.lease
         var cursor: SyncCursor? = checkpoint.cursor
         var received = 0
         var applied = 0
         var pages = 0
+        var hasCommittedPage = false
 
         while (pages < maxPages) {
+            if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                return PullResult(PullStatus.SCOPE_GONE, received, applied, pages, "scope-gone")
+            }
             pages++
 
             val page: PullPage =
                 try {
-                    transport.pull(cursor, pageLimit)
+                    transport.pull(cursor, pageLimit, lease)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (expectedException: Exception) {
-                    // Fetch failure mutates no app state and advances no cursor.
+                } catch (_: Exception) {
+                    if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                        return PullResult(
+                            PullStatus.SCOPE_GONE,
+                            received,
+                            applied,
+                            pages,
+                            "scope-gone",
+                        )
+                    }
+                    // Fetch failure after a committed page leaves a partial cycle
+                    // with durable progress; before any commit it is a full failure.
                     return PullResult(
-                        PullStatus.FAILED,
+                        if (hasCommittedPage) PullStatus.HELD else PullStatus.FAILED,
                         received,
                         applied,
                         pages,
-                        "pull-failure:${expectedException.message ?: expectedException::class.simpleName}",
+                        "pull-failure",
                     )
                 }
 
-            received += page.events.size
-
-            if (page.hasMore && page.nextCursor == null) {
-                return PullResult(
-                    PullStatus.FAILED,
-                    received,
-                    applied,
-                    pages,
-                    "invalid-page:has-more-without-next-cursor",
-                )
+            if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                return PullResult(PullStatus.SCOPE_GONE, received, applied, pages, "scope-gone")
             }
 
-            if (page.hasMore && page.nextCursor == cursor) {
-                return PullResult(
-                    PullStatus.HELD,
-                    received,
-                    applied,
-                    pages,
-                    "invalid-page:no-cursor-progress",
-                )
+            received += page.events.size
+
+            val invalidReason = invalidPageReason(page, cursor)
+            if (invalidReason != null) {
+                return PullResult(PullStatus.HELD, received, applied, pages, invalidReason)
             }
 
             val stop = applyPage(scope, lease, page.events) { applied++ }
@@ -127,16 +152,27 @@ public class PullPhase(
                 // safe events earlier in this page were applied but not committed;
                 // they replay idempotently on the next pull.
                 if (unsafe is ApplyOutcome.Corrupt) {
-                    storage.shelve(
-                        scope,
-                        SyncDeadLetterRecord(
-                            scope = scope,
-                            operationId = stop.event.eventId,
-                            kind = DeadLetterKind.UNREADABLE_INBOUND,
-                            reasonCode = unsafe.reasonCode,
-                            createdAtEpochMillis = wallClock.nowEpochMillis(),
-                        ),
-                    )
+                    val shelved =
+                        storage.shelve(
+                            scope,
+                            SyncDeadLetterRecord(
+                                scope = scope,
+                                operationId = stop.event.eventId,
+                                kind = DeadLetterKind.UNREADABLE_INBOUND,
+                                reasonCode = unsafe.reasonCode,
+                                createdAtEpochMillis = wallClock.nowEpochMillis(),
+                            ),
+                            lease,
+                        )
+                    if (!shelved) {
+                        return PullResult(
+                            PullStatus.SCOPE_GONE,
+                            received,
+                            applied,
+                            pages,
+                            "scope-gone",
+                        )
+                    }
                 }
                 val status =
                     if (unsafe is ApplyOutcome.ScopeGone) {
@@ -148,7 +184,7 @@ public class PullPhase(
             }
 
             val nextCursor = page.nextCursor
-            if (nextCursor != null) {
+            if (nextCursor != null && nextCursor != cursor) {
                 try {
                     // Conditional commit against the same captured lease. Reusing the
                     // original checkpoint means a scope deletion/recreation mid-cycle
@@ -156,20 +192,20 @@ public class PullPhase(
                     cursorStore.commit(checkpoint, nextCursor)
                 } catch (cancellation: CancellationException) {
                     throw cancellation
-                } catch (expectedException: Exception) {
+                } catch (_: Exception) {
                     // Commit did not land. Events are applied; the cursor is not
-                    // advanced, so a later cycle replays idempotently. A stale lease
-                    // means the scope is gone.
-                    val stale =
-                        expectedException.message?.contains("lease", ignoreCase = true) == true
+                    // advanced, so a later cycle replays idempotently. Only the
+                    // store's lease check decides whether the scope is gone.
+                    val stale = !cursorStore.isLeaseCurrent(scope, lease)
                     return PullResult(
                         if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                         received,
                         applied,
                         pages,
-                        "commit-failed:${expectedException.message ?: expectedException::class.simpleName}",
+                        "commit-failure",
                     )
                 }
+                hasCommittedPage = true
                 cursor = nextCursor
             }
 
@@ -186,6 +222,21 @@ public class PullPhase(
         }
 
         return PullResult(PullStatus.COMMITTED, received, applied, pages)
+    }
+
+    private fun invalidPageReason(
+        page: PullPage,
+        cursor: SyncCursor?,
+    ): String? {
+        if (page.hasMore) {
+            if (page.nextCursor == null) return "invalid-page:has-more-without-next-cursor"
+            if (page.nextCursor == cursor) return "invalid-page:no-cursor-progress"
+        }
+        if (page.events.isNotEmpty()) {
+            if (page.nextCursor == null) return "invalid-page:events-without-next-cursor"
+            if (page.nextCursor == cursor) return "invalid-page:no-cursor-progress"
+        }
+        return null
     }
 
     /** The first event that could not be safely applied, paired with its outcome. */
@@ -238,3 +289,11 @@ public class PullPhase(
             -> "safe"
         }
 }
+
+internal suspend fun SyncCursorStore.captureLease(scope: SyncScope): SyncScopeLease? =
+    capture(scope)?.lease
+
+internal suspend fun SyncCursorStore.isLeaseCurrent(
+    scope: SyncScope,
+    lease: SyncScopeLease,
+): Boolean = captureLease(scope) == lease

@@ -9,6 +9,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import io.github.gazon1.syncengine.contract.SyncScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -213,7 +214,7 @@ class SyncEngineTest {
             val diagnostics = RecordingDiagnostics()
             val scopeProvider = InMemoryScopeProvider(testScope)
 
-            val pushPhase = PushPhase(transport, storage, wall)
+            val pushPhase = PushPhase(transport, storage, store, wall)
             val pullPhase = PullPhase(transport, store, applier, storage, wall)
             val engine =
                 SyncEngine(
@@ -254,7 +255,7 @@ class SyncEngineTest {
             val engine =
                 SyncEngine(
                     scopeProvider = InMemoryScopeProvider(null),
-                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
                     pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
                 )
 
@@ -290,7 +291,7 @@ class SyncEngineTest {
             val engine =
                 SyncEngine(
                     scopeProvider = scopeProvider,
-                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
                     pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
                 )
 
@@ -345,7 +346,7 @@ class SyncEngineTest {
             val engine =
                 SyncEngine(
                     scopeProvider = scopeProvider,
-                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
                     pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
                 )
 
@@ -392,7 +393,7 @@ class SyncEngineTest {
             val engine =
                 SyncEngine(
                     scopeProvider = InMemoryScopeProvider(testScope),
-                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
                     pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
                     diagnostics = diagnostics,
                 )
@@ -431,7 +432,7 @@ class SyncEngineTest {
             val engine =
                 SyncEngine(
                     scopeProvider = InMemoryScopeProvider(testScope),
-                    pushPhase = PushPhase(transport, storage, MutableWallClock()),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
                     pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
                     diagnostics = diagnostics,
                 )
@@ -445,5 +446,135 @@ class SyncEngineTest {
             assertEquals(0, recordCalls)
             assertTrue("P1" in storage.outbox)
             assertTrue(storage.releaseCalls.isNotEmpty())
+        }
+
+    @Test
+    fun scopeChangeWhileWaitingForRunnerSkipsOldScopeAndAllowsNewScopeCycle() =
+        runTest {
+            val newScope = SyncScope("owner-3", "profile-3")
+            val lease1 = TestLease("inc-1")
+            val lease2 = TestLease("inc-2")
+            val storage = InMemoryStorage()
+            storage.seedOutbox(
+                outboxRecord("P-active", scope = otherScope, documentId = "doc-active"),
+            )
+            storage.seedShadow(
+                shadowRecord(
+                    scope = otherScope,
+                    documentId = "doc-active",
+                    inFlightPatchId = "P-active",
+                ),
+            )
+            storage.seedOutbox(outboxRecord("P-old", scope = testScope, documentId = "doc-old"))
+            storage.seedShadow(
+                shadowRecord(
+                    scope = testScope,
+                    documentId = "doc-old",
+                    inFlightPatchId = "P-old",
+                ),
+            )
+            storage.seedOutbox(outboxRecord("P-new", scope = newScope, documentId = "doc-new"))
+            storage.seedShadow(
+                shadowRecord(
+                    scope = newScope,
+                    documentId = "doc-new",
+                    inFlightPatchId = "P-new",
+                ),
+            )
+
+            val store = InMemoryCursorStore(liveLease = lease1)
+            val gate = CompletableDeferred<Unit>()
+            val transport = InMemoryTransport()
+            transport.pushGate = gate
+            transport.liveLease = lease1
+            transport.pushHandler = { patches ->
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patchId, 1L) })
+            }
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val scopeProvider = InMemoryScopeProvider(otherScope)
+            val engine =
+                SyncEngine(
+                    scopeProvider = scopeProvider,
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                )
+
+            val active = async { engine.requestSync() }
+            runCurrent()
+            assertEquals(
+                listOf(listOf("P-active")),
+                transport.pushCalls.map { call -> call.map { it.patchId } },
+            )
+
+            scopeProvider.current = testScope
+            val oldScopeRequest = async { engine.requestSync() }
+            runCurrent()
+
+            scopeProvider.current = newScope
+            store.liveLease = lease2
+            gate.complete(Unit)
+            val activeResult = active.await()
+            val oldResult = oldScopeRequest.await()
+
+            assertTrue(activeResult is SyncCycleResult.Ran)
+            assertEquals(SyncCycleResult.Coalesced, oldResult)
+            assertEquals(
+                listOf(listOf("P-active")),
+                transport.pushCalls.map { call -> call.map { it.patchId } },
+            )
+            assertTrue("P-active" in storage.outbox)
+            assertTrue("P-old" in storage.outbox)
+            assertTrue("P-active" !in storage.claimed)
+            assertTrue("P-old" !in storage.claimed)
+            assertTrue("P-new" in storage.outbox)
+
+            val gate2 = CompletableDeferred<Unit>()
+            transport.pushGate = gate2
+            transport.liveLease = lease2
+            val newRequests = List(3) { async { engine.requestSync() } }
+            runCurrent()
+            assertTrue("P-new" in storage.claimed)
+            gate2.complete(Unit)
+            val newResults = newRequests.awaitAll()
+
+            assertEquals(1, newResults.count { it is SyncCycleResult.Ran })
+            assertEquals(2, newResults.count { it == SyncCycleResult.Coalesced })
+            assertEquals(
+                listOf(listOf("P-active"), listOf("P-new")),
+                transport.pushCalls.map { call -> call.map { it.patchId } },
+            )
+            assertTrue("P-new" !in storage.outbox)
+            assertTrue("P-active" in storage.outbox)
+            assertTrue("P-old" in storage.outbox)
+        }
+
+    @Test
+    fun diagnosticsAssertionErrorIsNotSuppressedByEngine() =
+        runTest {
+            val storage = InMemoryStorage()
+            val transport = InMemoryTransport()
+            transport.pullPages.add(PullPage(emptyList(), null, false))
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val observerFailure = AssertionError("diagnostics assertion")
+            val diagnostics =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent): Unit = throw observerFailure
+                }
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val thrown =
+                assertFailsWith<AssertionError> {
+                    engine.requestSync()
+                }
+
+            assertTrue(thrown === observerFailure)
+            assertEquals(1, transport.pullCalls.size)
         }
 }

@@ -15,12 +15,16 @@ Define exactly two production modules: :sync-contract (application-neutral immut
 The consumer provides storage, transport, event application, scope selection, clocks, HLC persistence and diagnostics. SingularityApp's existing :core-database remains the Room adapter; :shared owns application/transport composition. No second database or adapter module is introduced during first extraction. Reusable deterministic fakes/scenarios live in commonTest, not a third production module.
 
 Behavioral decisions:
-- Scope is local persistence partition; server identity comes from authenticated transport session.
-- Missing field differs from explicit null; values use recursive lossless algebra.
-- Push outcomes are per patch: accepted, conflict, terminal rejection, retryable failure, ambiguous delivery.
+- Scope is local persistence partition; server identity comes from authenticated transport session. A push cycle for the active profile includes pending same-owner account-scope records in one batch, excludes other owners and non-account profiles, and preserves each outbox record's original scope through settlement, retry, dead-letter and release.
+- Missing field differs from explicit null; values use recursive lossless algebra. Number.raw uses the canonical decimal grammar and never converts through floating-point or precision-losing parsing.
+- Push outcomes are per patch: accepted, conflict, terminal rejection, retryable failure, ambiguous delivery. Mixed-scope batches settle each outcome in its record's original shadow/outbox/dead-letter partition.
 - Enqueue + shadow marker is one atomic operation joining consumer UnitOfWork.
 - Pull is Fetch -> Validate -> Apply -> Commit. Apply and cursor commit are separate; replay after crash is idempotent and both validate same scope incarnation lease.
-- Stale in-flight response cannot confirm newer shadow.
+- Pull page/cursor semantics: null nextCursor means no cursor advancement; empty terminal page may complete without write; non-empty page or hasMore=true requires advancing cursor; invalid pages and maxPages exhaustion with hasMore=true are HELD, never COMMITTED; commit failure classifies stale lease only through the captured lease check.
+- Validation ownership is split: contract checks structural values/identifiers, transport adapter decodes wire format and session, engine checks page/cursor invariants and safe progression, and SyncEventApplier owns application-specific validation and business rules; no separate validator port.
+- Push and pull transport requests, outbox claim/release, dead-letter shelving, push settlement and cursor commit carry the captured scope incarnation lease. Lease equality is value-based for the same immutable incarnation token (not reference identity), remains opaque and non-authorizing; the push lease guards the active profile and included same-owner account scope, storage atomically rejects stale lease mutations and preserves per-record scope, and transport binds the lease to the authenticated session so old cycles cannot mutate a recreated scope.
+- Stale in-flight response cannot confirm or clear newer shadow state: compare uses the original record scope, matching outbox document identity and exact expected marker; missing outbox/shadow/marker or mismatch skips that outcome without mutating retry/dead-letter state.
+- Diagnostics are observational: ordinary observer Exception is isolated, fatal Error propagates, correlation ids are opaque/scope-safe and payload-free; diagnostics never carry credentials or personal data.
 - Wall clock is for persisted timestamps/HLC; monotonic clock is for elapsed duration.
 - No blanket stop-on-first-retry or generic dependency graph.
 

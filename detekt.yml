@@ -48,6 +48,15 @@ complexity:
   LargeClass:
     active: true
     allowedLines: 600
+    # Scenario test suites group closely related cases in one class; production
+    # classes keep the default size limit.
+    excludes:
+      - '**/test/**'
+      - '**/commonTest/**'
+      - '**/jvmTest/**'
+      - '**/androidUnitTest/**'
+      - '**/androidInstrumentedTest/**'
+      - '**/androidHostTest/**'
 
 coroutines:
   active: true
@@ -125,9 +134,9 @@ style:
     active: false
   ReturnCount:
     active: true
-    # The pull loop has distinct fail/held/scope-gone exits, each holding the
-    # cursor at a different checkpoint; eight keeps those outcomes explicit.
-    max: 8
+    # The pull loop has distinct invalid-page/fail/held/scope-gone exits, each
+    # holding the cursor at a different checkpoint; ten keeps them explicit.
+    max: 10
     excludeGuardClauses: true
   EqualsOnSignatureLine:
     active: true
