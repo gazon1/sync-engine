@@ -34,6 +34,18 @@ LOCK_ENTRY_PATTERN = re.compile(
 )
 MARKER = "__workflow_file__"
 
+# The job of the CI workflow that calls the reusable release workflow. GitHub accepts
+# neither `runs-on`, nor `steps`, nor `timeout-minutes` for such a job.
+REUSABLE_CALL_JOBS = {("build.yml", "release")}
+
+# The jobs that need the write permission of `contents`: the publication creates the
+# GitHub Release, and the caller forwards that permission into the called workflow.
+WRITE_PERMISSION_JOBS = {("build.yml", "release"), ("semantic-release.yml", "release")}
+
+# The runners the workflows are allowed to use. The build lanes run on the current
+# Ubuntu image, the release workflows on the pinned Ubuntu release.
+SUPPORTED_RUNNERS = {"ubuntu-latest", "ubuntu-24.04"}
+
 _DOCUMENTS: dict[str, dict] | None = None
 
 
@@ -224,11 +236,18 @@ class BuildWorkflowContractTest(unittest.TestCase):
             "jvm-build": "JVM build",
             "android-compile": "Android compilation",
             "static-checks": "Static checks",
+            "release-policy": "Release automation policy",
             "ci-gate": "CI gate",
+            "release": "Semantic release",
         }
         self.assertEqual(list(expected), list(self.ci["jobs"]))
         for job, body in self.ci["jobs"].items():
             self.assertEqual(expected[job], body["name"])
+            if ("build.yml", job) in REUSABLE_CALL_JOBS:
+                # A job that calls a reusable workflow has no steps and therefore no
+                # timeout: GitHub does not accept `timeout-minutes` for such a job.
+                self.assertNotIn("timeout-minutes", body)
+                continue
             self.assertIsInstance(body["timeout-minutes"], int)
             self.assertGreaterEqual(body["timeout-minutes"], 1)
 
@@ -243,6 +262,7 @@ class BuildWorkflowContractTest(unittest.TestCase):
                 "jvm-build",
                 "android-compile",
                 "static-checks",
+                "release-policy",
             },
             set(gate["needs"]),
         )
@@ -308,6 +328,22 @@ class BuildWorkflowContractTest(unittest.TestCase):
     def test_every_job_uses_jdk_21_and_gradle(self) -> None:
         for job_id, job in self.ci["jobs"].items():
             steps = job.get("steps") or []
+            if ("build.yml", job_id) in REUSABLE_CALL_JOBS:
+                # The release job calls the reusable workflow; the workflow itself owns
+                # its toolchain.
+                continue
+            if job_id == "release-policy":
+                # The release policy lane lints the commits and the release notes with
+                # the Node toolchain, not with Gradle.
+                self.assertEqual(
+                    [],
+                    [step for step in steps if action_base(step.get("uses", "")) == "actions/setup-java"],
+                )
+                self.assertEqual(
+                    1,
+                    len([step for step in steps if action_base(step.get("uses", "")) == "jdx/mise-action"]),
+                )
+                continue
             if job_id == "ci-gate":
                 continue
             java_steps = [step for step in steps if action_base(step.get("uses", "")) == "actions/setup-java"]
@@ -323,14 +359,22 @@ class BuildWorkflowContractTest(unittest.TestCase):
         self.assertEqual({"contents": "read"}, self.ci["permissions"])
         self.assertIn("${{ github.ref }}", self.ci["concurrency"]["group"])
         self.assertTrue(self.ci["concurrency"]["cancel-in-progress"])
-        for job in self.ci["jobs"].values():
+        for job_id, job in self.ci["jobs"].items():
+            if ("build.yml", job_id) in WRITE_PERMISSION_JOBS:
+                # The publication creates the GitHub Release and therefore needs the
+                # write permission of the release job.
+                self.assertEqual({"contents": "write"}, job.get("permissions"))
+                continue
             self.assertIsNone(job.get("permissions"))
 
     def test_only_supported_targets_are_configured(self) -> None:
         for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
             document = workflow(path.name)
-            for job in document["jobs"].values():
-                self.assertEqual("ubuntu-latest", job["runs-on"])
+            for job_id, job in document["jobs"].items():
+                if (path.name, job_id) in REUSABLE_CALL_JOBS:
+                    self.assertNotIn("runs-on", job)
+                else:
+                    self.assertIn(job["runs-on"], SUPPORTED_RUNNERS)
                 self.assertNotIn("strategy", job)
 
 
@@ -396,6 +440,11 @@ class SecurityContractTest(unittest.TestCase):
                 job_writes = {key: value for key, value in job_permissions.items() if value == "write"}
                 if basename == "codeql.yml" and job_id == "analyze":
                     self.assertEqual({"security-events": "write"}, job_writes)
+                elif (basename, job_id) in WRITE_PERMISSION_JOBS:
+                    # The publication creates the GitHub Release; the release commit and
+                    # the release tag are pushed with the repository-scoped deploy key,
+                    # not with the workflow token.
+                    self.assertEqual({"contents": "write"}, job_writes)
                 else:
                     self.assertEqual({}, job_writes, f"{basename}:{job_id} grants write access")
 
@@ -403,11 +452,22 @@ class SecurityContractTest(unittest.TestCase):
         for name, document in self.documents.items():
             concurrency = document.get("concurrency") or {}
             self.assertIn("${{ github.ref }}", concurrency.get("group", ""), name)
-            self.assertTrue(concurrency.get("cancel-in-progress"), name)
+            if pathlib.Path(name).name == "semantic-release.yml":
+                # A running release is never cancelled: it publishes the release commit
+                # and the tag, and cancelling it halfway would leave the repository in a
+                # state the recovery path has to repair.
+                self.assertFalse(concurrency.get("cancel-in-progress"), name)
+            else:
+                self.assertTrue(concurrency.get("cancel-in-progress"), name)
 
     def test_every_job_has_an_explicit_timeout(self) -> None:
         for name, document in self.documents.items():
             for job_id, job in document["jobs"].items():
+                if (pathlib.Path(name).name, job_id) in REUSABLE_CALL_JOBS:
+                    # GitHub does not accept `timeout-minutes` for a job that calls a
+                    # reusable workflow; the called workflow owns its own timeouts.
+                    self.assertNotIn("timeout-minutes", job, f"{name}:{job_id}")
+                    continue
                 self.assertIsInstance(job.get("timeout-minutes"), int, f"{name}:{job_id}")
                 self.assertGreaterEqual(job["timeout-minutes"], 1, f"{name}:{job_id}")
 

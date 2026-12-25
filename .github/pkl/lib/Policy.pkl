@@ -24,6 +24,19 @@ function checkout(): PantryWorkflow.Step = safeCheckout(null, null)
 /// A checkout that leaves no credential behind and carries a display name.
 function checkoutWithName(stepName: String(!isEmpty)): PantryWorkflow.Step = safeCheckout(stepName, null)
 
+/// A checkout that leaves no credential behind and fetches the whole history.
+/// The release policy needs the tags and the commits of `main`, not only the
+/// tip of the ref that triggered the run.
+function checkoutWithHistory(): PantryWorkflow.Step =
+  new PantryWorkflow.Step {
+    name = "Check out the repository with its history"
+    uses = "actions/checkout"
+    with = new Mapping<String, Any> {
+      ["fetch-depth"] = 0
+      ["persist-credentials"] = false
+    }
+  }
+
 /// A checkout that leaves no credential behind and runs under a condition.
 function checkoutWithCondition(condition: String(!isEmpty)): PantryWorkflow.Step =
   safeCheckout(null, condition)

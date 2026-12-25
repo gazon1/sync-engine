@@ -189,6 +189,34 @@ jobs:
           sync-engine/build/reports/detekt/
         if-no-files-found: warn
         retention-days: 7
+  release-policy:
+    name: Release automation policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - name: Check out the repository with its history
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Fetch main for the commitlint range
+      run: git fetch --no-tags --force origin main:refs/remotes/origin/main
+    - name: Set up mise tools
+      uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+      with:
+        install: true
+        cache: true
+    - name: Install the release toolchain from the lockfile
+      run: npm ci
+    - name: Lint PR commit messages
+      run: npm run lint:commits
+    - name: Lint PR title
+      if: github.event_name == 'pull_request'
+      env:
+        PR_TITLE: ${{ github.event.pull_request.title }}
+      run: printf '%s\n' "$PR_TITLE" | npx commitlint
+    - name: Run the semantic-release policy tests
+      run: scripts/test-release-policy.sh
   ci-gate:
     name: CI gate
     if: ${{ always() }}
@@ -198,6 +226,7 @@ jobs:
     - jvm-build
     - android-compile
     - static-checks
+    - release-policy
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -206,12 +235,13 @@ jobs:
       JVM_BUILD: ${{ needs.jvm-build.result }}
       ANDROID_COMPILE: ${{ needs.android-compile.result }}
       STATIC_CHECKS: ${{ needs.static-checks.result }}
+      RELEASE_POLICY: ${{ needs.release-policy.result }}
     steps:
     - name: Verify every required lane succeeded
       run: |-
         set -euo pipefail
         failed=0
-        for pair in   "contract-tests:${CONTRACT_TESTS}"   "engine-tests:${ENGINE_TESTS}"   "jvm-build:${JVM_BUILD}"   "android-compile:${ANDROID_COMPILE}"   "static-checks:${STATIC_CHECKS}"; do
+        for pair in   "contract-tests:${CONTRACT_TESTS}"   "engine-tests:${ENGINE_TESTS}"   "jvm-build:${JVM_BUILD}"   "android-compile:${ANDROID_COMPILE}"   "static-checks:${STATIC_CHECKS}"   "release-policy:${RELEASE_POLICY}"; do
           name="${pair%%:*}"
           result="${pair#*:}"
           if [ "$result" != "success" ]; then
@@ -224,3 +254,15 @@ jobs:
           exit 1
         fi
         echo "every required lane succeeded"
+  release:
+    name: Semantic release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/semantic-release.yml
+    with:
+      publish: true
+    secrets:
+      RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+    needs:
+    - ci-gate
+    permissions:
+      contents: write

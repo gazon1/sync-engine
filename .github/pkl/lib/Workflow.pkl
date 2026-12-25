@@ -35,6 +35,18 @@ class Job {
   /// The condition under which the job runs.
   `if`: String?
 
+  /// The reusable workflow this job calls, for example
+  /// `./.github/workflows/semantic-release.yml`. A job that calls a reusable
+  /// workflow has no steps of its own.
+  uses: String?
+
+  /// The inputs of the called reusable workflow.
+  with: Mapping<String, Any>?
+
+  /// The secrets the called reusable workflow receives. A secret that is not
+  /// declared and forwarded here is not visible inside the called workflow.
+  secrets: Mapping<String, String>?
+
   /// The jobs this job waits for.
   needs: (String | *Listing<String>)?
 
@@ -74,6 +86,7 @@ class On {
   push: (*Push | RenderDirective)?
   pull_request: (*PullRequest | RenderDirective)?
   schedule: Listing<Schedule>?
+  workflow_call: WorkflowCall?
   workflow_dispatch: (*WorkflowDispatch | RenderDirective)?
 }
 
@@ -93,6 +106,25 @@ class PullRequest {
 
 class Schedule {
   cron: String
+}
+
+/// The trigger of a workflow that another workflow calls.
+class WorkflowCall {
+  /// The inputs the caller passes to the workflow.
+  inputs: Mapping<String, WorkflowInput>?
+
+  /// The secrets the caller passes to the workflow. A secret that is neither
+  /// declared nor forwarded is not visible inside the called workflow.
+  secrets: Mapping<String, WorkflowCallSecret>?
+}
+
+/// One secret a caller may pass to a reusable workflow.
+class WorkflowCallSecret {
+  /// What the secret is and where it comes from.
+  description: String?
+
+  /// Whether the workflow fails when the caller does not pass the secret.
+  required: Boolean?
 }
 
 class WorkflowDispatch {

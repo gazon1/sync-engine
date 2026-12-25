@@ -10,6 +10,8 @@ import "workflows/build.pkl" as Wbuild
 import "workflows/codeql.pkl" as Wcodeql
 import "workflows/coverage.pkl" as Wcoverage
 import "workflows/dependency-submission.pkl" as Wdependency_submission
+import "workflows/semantic-release.pkl" as Wsemantic_release
+import "workflows/verify-release.pkl" as Wverify_release
 
 output {
   files = new {
@@ -17,5 +19,7 @@ output {
     ["workflows/codeql.yml"] = Wcodeql.output
     ["workflows/coverage.yml"] = Wcoverage.output
     ["workflows/dependency-submission.yml"] = Wdependency_submission.output
+    ["workflows/semantic-release.yml"] = Wsemantic_release.output
+    ["workflows/verify-release.yml"] = Wverify_release.output
   }
 }

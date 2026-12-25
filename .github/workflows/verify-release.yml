@@ -1,0 +1,60 @@
+# Generated from Pkl. DO NOT EDIT.
+name: Verify a published release
+'on':
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The published release tag to verify (vX.Y.Z)
+        required: true
+        type: string
+concurrency:
+  group: verify-release-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Verify ${{ inputs.tag }} from JitPack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+    - name: Require a release tag
+      env:
+        TAG: ${{ inputs.tag }}
+      run: |-
+        set -euo pipefail
+        if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          echo "::error::'$TAG' is not a release tag (vX.Y.Z)"
+          exit 1
+        fi
+    - name: Check out the release tag
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        ref: ${{ inputs.tag }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Set up JDK 21 for the JitPack consumer verification
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      with:
+        java-version: '21'
+        distribution: temurin
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+    - name: Ensure the Android SDK platform is installed
+      run: |-
+        set -euo pipefail
+        sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+        if [ ! -d "$sdk_root/platforms/android-36" ]; then
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        fi
+    - name: Verify the release from a clean JitPack consumer
+      env:
+        GRADLE_OPTS: -Dorg.gradle.internal.http.socketTimeout=300000 -Dorg.gradle.internal.http.connectionTimeout=300000
+        RELEASE_TAG: ${{ inputs.tag }}
+      run: |-
+        set -euo pipefail
+        JITPACK_VERSION="$RELEASE_TAG" scripts/test-jitpack-consumer.sh
+        echo "Verified $RELEASE_TAG from JitPack: https://jitpack.io/com/github/gazon1/sync-engine/$RELEASE_TAG/build.log" >> "$GITHUB_STEP_SUMMARY"

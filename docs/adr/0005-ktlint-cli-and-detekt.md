@@ -1,4 +1,4 @@
-# ADR 0003: ktlint CLI owns formatting; Detekt owns semantic analysis
+# ADR 0005: ktlint CLI owns formatting; Detekt owns semantic analysis
 
 - Status: accepted
 - Date: 2026-12-25

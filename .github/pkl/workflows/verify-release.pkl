@@ -1,0 +1,109 @@
+// Verifies one already published release from clean external JitPack consumers.
+//
+// The publication path verifies the tag it published immediately after the release. This
+// workflow is the retry path for a post-release verification that failed for a reason that
+// is not a defect of the release itself - a JitPack outage, a rate limit, a consumer that
+// has to be proved again.
+//
+// It publishes nothing: no version, no tag, no release, no artifact. The token is
+// read-only, the only input is the tag that is verified, and the only thing that is
+// written is the run summary.
+amends "../lib/Workflow.pkl"
+
+import "../lib/Policy.pkl" as Policy
+
+name = "Verify a published release"
+
+on {
+  workflow_dispatch =
+    new WorkflowDispatch {
+      inputs =
+        new Mapping<String, WorkflowInput> {
+          ["tag"] =
+            new WorkflowInput {
+              description = "The published release tag to verify (vX.Y.Z)"
+              required = true
+              type = "string"
+            }
+        }
+    }
+}
+
+permissions = Policy.readOnlyPermissions()
+
+concurrency = Policy.perRefConcurrency("verify-release", true)
+
+jobs {
+  ["verify"] {
+    name = "Verify ${{ inputs.tag }} from JitPack"
+    `runs-on` = "ubuntu-24.04"
+    `timeout-minutes` = 60
+    permissions = Policy.readOnlyPermissions()
+    steps {
+      // Only a release tag may be verified: the workflow checks out the tag, so the input
+      // must never be able to name an arbitrary ref.
+      new {
+        name = "Require a release tag"
+        env { ["TAG"] = "${{ inputs.tag }}" }
+        run =
+          """
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\\.[0-9]+\\.[0-9]+$'; then
+            echo "::error::'$TAG' is not a release tag (vX.Y.Z)"
+            exit 1
+          fi
+          """
+      }
+      // The tag is checked out with its own history, so the verification uses the consumer
+      // proof of exactly that release.
+      new {
+        name = "Check out the release tag"
+        uses = "actions/checkout"
+        with = new Mapping<String, Any> {
+          ["ref"] = "${{ inputs.tag }}"
+          ["fetch-depth"] = 0
+          ["persist-credentials"] = false
+        }
+      }
+      new {
+        name = "Set up JDK 21 for the JitPack consumer verification"
+        uses = "actions/setup-java"
+        with = new Mapping<String, Any> {
+          ["java-version"] = "21"
+          ["distribution"] = "temurin"
+        }
+      }
+      new {
+        name = "Set up Gradle"
+        uses = "gradle/actions/setup-gradle"
+      }
+      new {
+        name = "Ensure the Android SDK platform is installed"
+        run =
+          """
+          set -euo pipefail
+          sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ ! -d "$sdk_root/platforms/android-36" ]; then
+            yes | sdkmanager --licenses > /dev/null || true
+            sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          fi
+          """
+      }
+      // The same proof as the one the publication runs: clean external JVM and Android
+      // consumers resolve the published coordinates exclusively from https://jitpack.io.
+      new {
+        name = "Verify the release from a clean JitPack consumer"
+        env {
+          ["GRADLE_OPTS"] = "-Dorg.gradle.internal.http.socketTimeout=300000 -Dorg.gradle.internal.http.connectionTimeout=300000"
+          ["RELEASE_TAG"] = "${{ inputs.tag }}"
+        }
+        run =
+          """
+          set -euo pipefail
+          JITPACK_VERSION="$RELEASE_TAG" scripts/test-jitpack-consumer.sh
+          echo "Verified $RELEASE_TAG from JitPack: https://jitpack.io/com/github/gazon1/sync-engine/$RELEASE_TAG/build.log" >> "$GITHUB_STEP_SUMMARY"
+          """
+      }
+    }
+  }
+}

@@ -36,7 +36,7 @@ See [contract specification](docs/spec/sync-contract.md), [architecture overview
 
 ## Build
 
-Requirements: JDK 21 and [mise](https://mise.jdx.dev/) for the pinned CLI tools (`ktlint`, Pkl, `actionlint`, ShellCheck, `yamllint`).
+Requirements: JDK 21 and [mise](https://mise.jdx.dev/) for the pinned CLI tools (`ktlint`, Pkl, `actionlint`, ShellCheck, `yamllint`, Node).
 The Gradle Wrapper pins Gradle 9.8.2 and verifies its distribution checksum.
 
 ```bash
@@ -65,4 +65,54 @@ No iOS, Kotlin/Native, JS, or Wasm targets are configured.
 
 ## Compatibility and releases
 
-The API is not stable yet. Semantic versioning and Maven Central publication will be enabled after the public contract has been exercised by an independent consumer.
+The API of Sync Engine is **pre-stable**. A published version is a distribution coordinate, not a
+promise of API stability: versions below `1.0.0` carry no compatibility guarantee, and the
+`1.0.0` version number alone does not declare the API stable. API governance and the
+compatibility promise are a separate decision (see
+[issue #10](https://github.com/gazon1/sync-engine/issues/10)).
+
+Release automation is owned by `semantic-release`; see [docs/releasing.md](docs/releasing.md)
+for the release policy, the baseline-tag migration and the recovery path, and
+[docs/ci.md](docs/ci.md) for the CI pipeline.
+
+## Installation
+
+The two production artifacts are distributed through [JitPack](https://jitpack.io/) as ordinary
+Gradle dependencies. The coordinates below are published by the release pipeline, and every
+published tag is verified from clean JVM and Android consumers before the release is announced.
+The JitPack build of a release is public at
+`https://jitpack.io/com/github/gazon1/sync-engine/<tag>/build.log`. The repository setup is:
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://jitpack.io")
+    }
+}
+```
+
+The dependency coordinates of the two published modules are:
+
+| Module | Coordinate |
+| --- | --- |
+| `:sync-contract` | `com.github.gazon1.sync-engine:sync-contract:<tag>` |
+| `:sync-engine` | `com.github.gazon1.sync-engine:sync-engine:<tag>` |
+
+`<tag>` is the Git tag of a release (`vX.Y.Z`). The Kotlin Multiplatform metadata selects the
+variant: a JVM consumer resolves `sync-contract-jvm` and `sync-engine-jvm` (jars), an Android
+consumer resolves `sync-contract-android` and `sync-engine-android` (AARs). `:sync-engine`
+depends on `:sync-contract`, so only `:sync-engine` has to be declared explicitly.
+
+<!-- sync-engine:current-release:start -->
+The latest published release is **v0.2.0**.
+
+```kotlin
+dependencies {
+    implementation("com.github.gazon1.sync-engine:sync-contract:v0.2.0")
+    implementation("com.github.gazon1.sync-engine:sync-engine:v0.2.0")
+}
+```
+<!-- sync-engine:current-release:end -->

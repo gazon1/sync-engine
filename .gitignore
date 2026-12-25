@@ -181,6 +181,9 @@ $RECYCLE.BIN/
 **/build/
 !src/**/build/
 
+### Release toolchain (npm)
+node_modules/
+
 # Ignore Gradle GUI config
 gradle-app.setting
 

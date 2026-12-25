@@ -186,6 +186,44 @@ jobs {
     }
   }
 
+  // Release automation policy. semantic-release is the single authoritative version
+  // calculator: its commit-analysis rules, the version-sync plugin, the notes limit, the
+  // changelog decision and the guarded release workflow are asserted here instead of
+  // being discovered while a release is being cut.
+  ["release-policy"] {
+    name = "Release automation policy"
+    `runs-on` = "ubuntu-latest"
+    `timeout-minutes` = 20
+    steps {
+      Policy.checkoutWithHistory()
+      new {
+        name = "Fetch main for the commitlint range"
+        run = "git fetch --no-tags --force origin main:refs/remotes/origin/main"
+      }
+      Policy.setupMise()
+      new {
+        name = "Install the release toolchain from the lockfile"
+        run = "npm ci"
+      }
+      new {
+        name = "Lint PR commit messages"
+        run = "npm run lint:commits"
+      }
+      new {
+        name = "Lint PR title"
+        `if` = "github.event_name == 'pull_request'"
+        env {
+          ["PR_TITLE"] = "${{ github.event.pull_request.title }}"
+        }
+        run = "printf '%s\\n' \"$PR_TITLE\" | npx commitlint"
+      }
+      new {
+        name = "Run the semantic-release policy tests"
+        run = "scripts/test-release-policy.sh"
+      }
+    }
+  }
+
   // The single required status check on main. It runs even when a lane fails
   // and only succeeds when every lane actually succeeded.
   ["ci-gate"] {
@@ -199,6 +237,7 @@ jobs {
       "jvm-build"
       "android-compile"
       "static-checks"
+      "release-policy"
     }
     env {
       ["CONTRACT_TESTS"] = "${{ needs.contract-tests.result }}"
@@ -206,6 +245,7 @@ jobs {
       ["JVM_BUILD"] = "${{ needs.jvm-build.result }}"
       ["ANDROID_COMPILE"] = "${{ needs.android-compile.result }}"
       ["STATIC_CHECKS"] = "${{ needs.static-checks.result }}"
+      ["RELEASE_POLICY"] = "${{ needs.release-policy.result }}"
     }
     steps {
       new {
@@ -219,7 +259,8 @@ jobs {
             "engine-tests:${ENGINE_TESTS}" \
             "jvm-build:${JVM_BUILD}" \
             "android-compile:${ANDROID_COMPILE}" \
-            "static-checks:${STATIC_CHECKS}"; do
+            "static-checks:${STATIC_CHECKS}" \
+            "release-policy:${RELEASE_POLICY}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             if [ "$result" != "success" ]; then
@@ -235,5 +276,24 @@ jobs {
           """
       }
     }
+  }
+
+  // Release automation. Runs only on a push to main, only after the "CI gate"
+  // aggregate succeeded, and only for the commit that gate verified. The reusable
+  // workflow owns the dry-run vs publish separation and the release credential.
+  ["release"] {
+    name = "Semantic release"
+    `if` = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    needs {
+      "ci-gate"
+    }
+    uses = "./.github/workflows/semantic-release.yml"
+    with {
+      ["publish"] = true
+    }
+    secrets {
+      ["RELEASE_DEPLOY_KEY"] = "${{ secrets.RELEASE_DEPLOY_KEY }}"
+    }
+    permissions = Policy.contentsWritePermissions()
   }
 }

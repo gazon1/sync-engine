@@ -1,4 +1,4 @@
-.PHONY: all setup build check test test-contract test-engine lint format detekt ktlint-check ktlint-format workflows workflows-check workflows-test actions-lock scripts-test docs clean
+.PHONY: all setup build check test test-contract test-engine lint format detekt ktlint-check ktlint-format workflows workflows-check workflows-test actions-lock scripts-test release-policy docs clean
 
 all: check
 
@@ -8,7 +8,7 @@ setup:
 build:
 	./gradlew build
 
-check: ktlint-check workflows-check workflows-test scripts-test
+check: ktlint-check workflows-check workflows-test scripts-test release-policy
 	./gradlew check
 
 test: test-contract test-engine
@@ -48,6 +48,10 @@ actions-lock:
 
 scripts-test:
 	python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+
+release-policy:
+	npm ci
+	scripts/test-release-policy.sh
 
 docs:
 	./gradlew :docs:dokkaGeneratePublicationHtml

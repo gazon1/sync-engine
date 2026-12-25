@@ -26,6 +26,10 @@ Run `make check` for the full local verification set, including workflow parity 
 When changing GitHub Actions, edit the Pkl source under `.github/pkl/workflows/` and run `make workflows`,
 `make workflows-check` and `make workflows-test`.
 
+The release automation has its own policy test: `scripts/test-release-policy.sh` (after `npm ci`)
+asserts the release rules, the version synchronization and the guarded release workflow. It is part
+of `make check` and of the `release-policy` lane of the CI.
+
 ## Pull requests
 
 - Keep a PR focused and explain the behavior it changes.
@@ -33,6 +37,22 @@ When changing GitHub Actions, edit the Pkl source under `.github/pkl/workflows/`
 - Do not introduce application-specific models, credentials, DI, network clients, or Room dependencies into `:sync-contract` or `:sync-engine`.
 - Do not claim a test was run unless it was actually run.
 - Avoid unrelated dependency and formatting changes.
+
+## Commit messages
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/), because
+`semantic-release` calculates the released version from them:
+
+| Prefix | Release |
+| --- | --- |
+| `feat:` | minor |
+| `fix:` / `perf:` | patch |
+| `feat!:` or a `BREAKING CHANGE:` footer | major |
+| `docs:`, `chore:`, `ci:`, `revert:` | no release |
+
+The commit messages and the pull request title are checked by `commitlint` in CI. The full
+release policy, the baseline-tag migration and the recovery path are documented in
+[docs/releasing.md](docs/releasing.md).
 
 ## Scope
 

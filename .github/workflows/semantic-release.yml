@@ -1,0 +1,192 @@
+# Generated from Pkl. DO NOT EDIT.
+name: Semantic release
+'on':
+  workflow_call:
+    inputs:
+      publish:
+        description: Publish the release. Only the CI pipeline may set this.
+        default: false
+        type: boolean
+    secrets:
+      RELEASE_DEPLOY_KEY:
+        description: Private key of the repository-scoped deploy key of the release.
+        required: false
+  workflow_dispatch: {}
+concurrency:
+  group: semantic-release-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  dry-run:
+    name: Semantic release dry run
+    if: inputs.publish != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+    - name: Check out the repository with its history
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Require the migration baseline tag
+      run: |-
+        set -euo pipefail
+        git fetch --tags --force origin
+        git rev-parse -q --verify "refs/tags/v0.1.0" >/dev/null || { echo "::error::the migration baseline tag v0.1.0 is missing; create it as documented in docs/releasing.md before semantic-release runs (otherwise the first release would be 1.0.0)"; exit 1; }
+    - name: Set up mise tools
+      uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+      with:
+        install: true
+    - name: Install the release toolchain
+      run: npm ci
+    - name: Validate the release without publishing it
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: npx semantic-release --dry-run --no-ci
+  release:
+    name: Semantic release
+    if: inputs.publish == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+    - name: Only a push to main may publish
+      env:
+        EVENT: ${{ github.event_name }}
+        REF: ${{ github.ref }}
+      run: |-
+        set -euo pipefail
+        [ "$EVENT" = "push" ] || { echo "::error::a release may only be published from a push to main, not from $EVENT"; exit 1; }
+        [ "$REF" = "refs/heads/main" ] || { echo "::error::a release may only be published from main, not from $REF"; exit 1; }
+    - name: Check out the repository with its history
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Use the release deploy key for git pushes
+      env:
+        RELEASE_DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+      run: |-
+        set -euo pipefail
+        if [ -z "$RELEASE_DEPLOY_KEY" ]; then
+          echo "::error::the RELEASE_DEPLOY_KEY secret is missing; the release cannot push the release commit and the tag (see docs/releasing.md, 'Release credential')"
+          exit 1
+        fi
+        key_file="$RUNNER_TEMP/release_deploy_key"
+        install -m 600 /dev/null "$key_file"
+        printf '%s\n' "$RELEASE_DEPLOY_KEY" > "$key_file"
+        # Fail closed if any HTTP credential is left in the local git configuration:
+        # every push of this release must go through the deploy key.
+        if git config --local --get-regexp 'http\..*\.extraheader' > /dev/null 2>&1; then
+          echo "::error::a workflow credential is present in the local git configuration; refusing to publish"
+          exit 1
+        fi
+        git config --local core.sshCommand "ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+        git remote set-url origin "git@github.com:${{ github.repository }}.git"
+        git remote -v
+    - name: Verify that the release credential can push
+      run: |-
+        set -euo pipefail
+        if ! git push --dry-run --no-verify -- origin "HEAD:refs/heads/release-credential-check"; then
+          echo "::error::the release deploy key cannot push to this repository; see docs/releasing.md, 'Release credential'"
+          exit 1
+        fi
+        echo "the release credential can push to this repository"
+    - name: Require the migration baseline tag
+      run: |-
+        set -euo pipefail
+        git fetch --tags --force origin
+        git rev-parse -q --verify "refs/tags/v0.1.0" >/dev/null || { echo "::error::the migration baseline tag v0.1.0 is missing; create it as documented in docs/releasing.md before semantic-release runs (otherwise the first release would be 1.0.0)"; exit 1; }
+    - name: Set up mise tools
+      uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+      with:
+        install: true
+    - name: Install the release toolchain
+      run: npm ci
+    - name: Resolve release state
+      id: release-state
+      env:
+        TARGET_SHA: ${{ github.sha }}
+      run: |-
+        set -euo pipefail
+        node scripts/release/semantic-release-release-state.cjs resolve \
+          --target-sha "$TARGET_SHA" >> "$GITHUB_OUTPUT"
+    - name: Check out the verified or recovery commit
+      env:
+        CHECKOUT_SHA: ${{ steps.release-state.outputs.checkout_sha }}
+      run: |-
+        set -euo pipefail
+        git checkout --detach "$CHECKOUT_SHA"
+    - name: Verify release state immediately before release
+      env:
+        TARGET_SHA: ${{ github.sha }}
+        EXPECTED_MODE: ${{ steps.release-state.outputs.mode }}
+        EXPECTED_MAIN_TIP: ${{ steps.release-state.outputs.main_tip }}
+        EXPECTED_CHECKOUT_SHA: ${{ steps.release-state.outputs.checkout_sha }}
+        EXPECTED_VERSION: ${{ steps.release-state.outputs.version }}
+      run: |-
+        set -euo pipefail
+        node scripts/release/semantic-release-release-state.cjs verify \
+          --target-sha "$TARGET_SHA" \
+          --expected-mode "$EXPECTED_MODE" \
+          --expected-main-tip "$EXPECTED_MAIN_TIP" \
+          --expected-checkout-sha "$EXPECTED_CHECKOUT_SHA" \
+          --expected-version "$EXPECTED_VERSION"
+    - name: Create the release
+      if: steps.release-state.outputs.mode != 'completed'
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        RELEASE_MODE: ${{ steps.release-state.outputs.mode }}
+        RELEASE_TARGET_SHA: ${{ github.sha }}
+        RELEASE_MAIN_TIP: ${{ steps.release-state.outputs.main_tip }}
+        RELEASE_CHECKOUT_SHA: ${{ steps.release-state.outputs.checkout_sha }}
+        RELEASE_VERSION: ${{ steps.release-state.outputs.version }}
+      run: npx semantic-release
+    - name: Ensure the GitHub release exists
+      if: steps.release-state.outputs.mode == 'completed'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ steps.release-state.outputs.tag }}
+      run: |-
+        set -euo pipefail
+        if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+          echo "the GitHub release $RELEASE_TAG exists"
+          exit 0
+        fi
+        echo "::error::the tag $RELEASE_TAG exists but its GitHub release is missing; create it with 'gh release create $RELEASE_TAG --generate-notes' and rerun this workflow"
+        exit 1
+    - name: Set up JDK 21 for the JitPack consumer verification
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      with:
+        java-version: '21'
+        distribution: temurin
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+    - name: Ensure the Android SDK platform is installed
+      run: |-
+        set -euo pipefail
+        sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+        if [ ! -d "$sdk_root/platforms/android-36" ]; then
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        fi
+    - name: Verify the tagged release from a clean JitPack consumer
+      env:
+        GRADLE_OPTS: -Dorg.gradle.internal.http.socketTimeout=300000 -Dorg.gradle.internal.http.connectionTimeout=300000
+      run: |-
+        set -euo pipefail
+        TAG=$(git describe --tags --exact-match HEAD 2>/dev/null || true)
+        if [ -z "$TAG" ]; then
+          echo "No release tag at HEAD (no relevant commit since the last release); nothing to verify on JitPack."
+          exit 0
+        fi
+        case "$TAG" in
+          v[0-9]*) ;;
+          *) echo "::error::HEAD is tagged '$TAG' but the release contract is vX.Y.Z"; exit 1 ;;
+        esac
+        JITPACK_VERSION="$TAG" scripts/test-jitpack-consumer.sh
+        echo "Verified $TAG from JitPack: https://jitpack.io/com/github/gazon1/sync-engine/$TAG/build.log" >> "$GITHUB_STEP_SUMMARY"
