@@ -21,17 +21,19 @@ public final class io/github/gazon1/syncengine/engine/PullPhaseKt {
 }
 
 public final class io/github/gazon1/syncengine/engine/PullResult {
-	public fun <init> (Lio/github/gazon1/syncengine/engine/PullStatus;IIILjava/lang/String;)V
-	public synthetic fun <init> (Lio/github/gazon1/syncengine/engine/PullStatus;IIILjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;)V
+	public synthetic fun <init> (Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lio/github/gazon1/syncengine/engine/PullStatus;
 	public final fun component2 ()I
 	public final fun component3 ()I
 	public final fun component4 ()I
-	public final fun component5 ()Ljava/lang/String;
-	public final fun copy (Lio/github/gazon1/syncengine/engine/PullStatus;IIILjava/lang/String;)Lio/github/gazon1/syncengine/engine/PullResult;
-	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/PullResult;Lio/github/gazon1/syncengine/engine/PullStatus;IIILjava/lang/String;ILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/PullResult;
+	public final fun component5 ()I
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;)Lio/github/gazon1/syncengine/engine/PullResult;
+	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/PullResult;Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;ILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/PullResult;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getApplied ()I
+	public final fun getDropped ()I
 	public final fun getPages ()I
 	public final fun getReasonCode ()Ljava/lang/String;
 	public final fun getReceived ()I

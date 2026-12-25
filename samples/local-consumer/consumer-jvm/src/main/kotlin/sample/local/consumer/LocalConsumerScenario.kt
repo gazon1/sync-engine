@@ -23,6 +23,8 @@ data class ScenarioResult(
     val push: PushSummary?,
     val pendingOutbox: List<SyncOutboxRecord>,
     val shadow: SyncShadowRecord?,
+    /** The confirmed state of the pulled document: it follows the server. */
+    val pulledShadow: SyncShadowRecord?,
     val committedCursor: String?,
     val remoteDocument: LocalDocument?,
     val acceptedPatches: List<String>,
@@ -144,6 +146,7 @@ object LocalConsumerScenario {
             push = ran.push,
             pendingOutbox = storage.pendingRecords(),
             shadow = storage.shadowOf(scope, DOCUMENT_TYPE, LOCAL_DOCUMENT_ID),
+            pulledShadow = storage.shadowOf(scope, DOCUMENT_TYPE, REMOTE_DOCUMENT_ID),
             committedCursor = cursorStore.cursorOf(scope)?.value,
             remoteDocument = applier.documentOf(REMOTE_DOCUMENT_ID),
             acceptedPatches = server.acceptedPatches.toList(),

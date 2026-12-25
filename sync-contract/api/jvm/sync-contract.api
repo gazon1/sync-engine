@@ -901,6 +901,63 @@ public final class io/github/gazon1/syncengine/contract/SyncScopedPatch$Companio
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
+public final class io/github/gazon1/syncengine/contract/SyncShadowConfirmation {
+	public static final field Companion Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JLjava/util/Map;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()J
+	public final fun component4 ()Ljava/util/Map;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;JLjava/util/Map;)Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;
+	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;Ljava/lang/String;Ljava/lang/String;JLjava/util/Map;ILjava/lang/Object;)Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getConfirmedFields ()Ljava/util/Map;
+	public final fun getConfirmedVersion ()J
+	public final fun getDocumentId ()Ljava/lang/String;
+	public final fun getDocumentType ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class io/github/gazon1/syncengine/contract/SyncShadowConfirmation$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;)V
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class io/github/gazon1/syncengine/contract/SyncShadowConfirmation$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public abstract interface class io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome {
+}
+
+public final class io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome$Confirmed : io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome$Confirmed;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome$ScopeGone : io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome$ScopeGone;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome$Superseded : io/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/contract/SyncShadowConfirmationOutcome$Superseded;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/github/gazon1/syncengine/contract/SyncShadowRecord {
 	public static final field Companion Lio/github/gazon1/syncengine/contract/SyncShadowRecord$Companion;
 	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/util/Map;Ljava/lang/String;Ljava/util/Map;)V
@@ -943,6 +1000,7 @@ public final class io/github/gazon1/syncengine/contract/SyncShadowRecord$Compani
 
 public abstract interface class io/github/gazon1/syncengine/contract/SyncStorage {
 	public abstract fun claimOutbox (Lio/github/gazon1/syncengine/contract/SyncScope;IJZLio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun confirmPulledDocument (Lio/github/gazon1/syncengine/contract/SyncScope;Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun enqueueWithShadow (Lio/github/gazon1/syncengine/contract/SyncOutboxRecord;Lio/github/gazon1/syncengine/contract/SyncShadowRecord;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun loadShadow (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun releaseClaims (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/util/Map;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

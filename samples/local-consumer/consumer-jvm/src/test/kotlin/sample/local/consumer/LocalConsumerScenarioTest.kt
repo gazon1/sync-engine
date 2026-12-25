@@ -47,6 +47,13 @@ class LocalConsumerScenarioTest {
             val document = assertNotNull(result.remoteDocument)
             assertEquals(1L, document.version)
             assertEquals(SyncValue.Text("Remote change"), document.fields["title"])
+
+            // The confirmed state of the pulled document follows the server: the
+            // consumer's own storage inserted the shadow of a document this device
+            // never pushed.
+            val pulledShadow = assertNotNull(result.pulledShadow)
+            assertEquals(1L, pulledShadow.confirmedVersion)
+            assertEquals(SyncValue.Text("Remote change"), pulledShadow.confirmedFields["title"])
         }
 
     @Test

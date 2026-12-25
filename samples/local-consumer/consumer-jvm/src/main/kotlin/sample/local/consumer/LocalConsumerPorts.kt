@@ -20,6 +20,8 @@ import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncScopeProvider
+import io.github.gazon1.syncengine.contract.SyncShadowConfirmation
+import io.github.gazon1.syncengine.contract.SyncShadowConfirmationOutcome
 import io.github.gazon1.syncengine.contract.SyncShadowRecord
 import io.github.gazon1.syncengine.contract.SyncStorage
 import io.github.gazon1.syncengine.contract.SyncTransport
@@ -247,6 +249,37 @@ class LocalStorage(
         documentType: String,
         documentId: String,
     ): SyncShadowRecord? = shadows[shadowKey(scope, documentType, documentId)]
+
+    override suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome {
+        // A stale lease writes nothing: the scope is gone.
+        if (!session.isLive(lease)) return SyncShadowConfirmationOutcome.ScopeGone
+        val key = shadowKey(scope, confirmation.documentType, confirmation.documentId)
+        val existing = shadows[key]
+        val storedVersion = existing?.confirmedVersion
+        if (storedVersion != null && storedVersion > confirmation.confirmedVersion) {
+            // The shadow already holds a newer confirmed version: an old pull must
+            // not overwrite it.
+            return SyncShadowConfirmationOutcome.Superseded
+        }
+        // The confirmed state follows the server. A missing shadow is inserted:
+        // the document was never pushed by this device. The in-flight marker and
+        // the in-flight fields survive the confirmation unchanged.
+        shadows[key] =
+            SyncShadowRecord(
+                scope = scope,
+                documentType = confirmation.documentType,
+                documentId = confirmation.documentId,
+                confirmedVersion = confirmation.confirmedVersion,
+                confirmedFields = confirmation.confirmedFields,
+                inFlightPatchId = existing?.inFlightPatchId,
+                inFlightFields = existing?.inFlightFields,
+            )
+        return SyncShadowConfirmationOutcome.Confirmed
+    }
 
     override suspend fun shelve(
         scope: SyncScope,

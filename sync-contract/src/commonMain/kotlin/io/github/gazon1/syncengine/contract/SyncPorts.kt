@@ -173,6 +173,43 @@ public interface SyncStorage {
     ): SyncShadowRecord?
 
     /**
+     * Confirms the state the server holds for one pulled document.
+     *
+     * The pull calls this after an inbound event was applied successfully, so
+     * that the confirmed shadow state follows the server: the next outbound
+     * diff is taken against what the server holds and not against a stale
+     * snapshot. This is the only operation that writes the confirmed state of
+     * an inbound document; the event applier writes the application state and
+     * does not write the confirmed state.
+     *
+     * The adapter must, in one atomic operation:
+     *
+     * - verify that [lease] is still the live lease of [scope] and, when the
+     *   consumer maps the document type to another scope (an account-scoped
+     *   document belongs to the account, not to the profile the pull works in),
+     *   that the scope the shadow lives in is live as well. A stale lease
+     *   returns [SyncShadowConfirmationOutcome.ScopeGone] without writing
+     *   anything;
+     * - write the confirmed version and the confirmed fields of
+     *   [confirmation] into the shadow of the document, inserting the shadow
+     *   when it does not exist yet, because a document this device never pushed
+     *   has no shadow until the server holds it;
+     * - leave the in-flight marker and the in-flight fields of the shadow
+     *   untouched. A pull confirmation moves the confirmed state only: it must
+     *   neither clear nor promote an in-flight operation, and an in-flight
+     *   operation that is newer than the confirmation keeps its marker.
+     *
+     * A shadow that already holds a newer confirmed version is not overwritten:
+     * the operation returns [SyncShadowConfirmationOutcome.Superseded] and
+     * writes nothing, so an old pull cannot overwrite a newer confirmed state.
+     */
+    public suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome
+
+    /**
      * Stores [record] in the dead-letter set for its original [record.scope]
      * while atomically verifying [lease] is still live for the active push
      * cycle [scope] and that [record.scope] is [scope] or the same owner's

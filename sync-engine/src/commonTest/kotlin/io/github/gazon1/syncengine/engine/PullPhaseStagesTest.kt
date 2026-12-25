@@ -69,7 +69,7 @@ class PullPhaseStagesTest {
             val result = phase(transport, store, applier).run(testScope)
 
             assertEquals(PullStatus.HELD, result.status)
-            assertEquals("invalid-page:has-more-without-next-cursor", result.reasonCode)
+            assertEquals("invalid-page:events-without-next-cursor", result.reasonCode)
             assertEquals(listOf("fetch"), order)
             assertEquals(SyncCursor("c0"), store.committed)
         }

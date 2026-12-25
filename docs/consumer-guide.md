@@ -242,6 +242,11 @@ interface SyncStorage {
     )
     suspend fun releaseClaims(scope: SyncScope, recordScopes: Map<String, SyncScope>, lease: SyncScopeLease)
     suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
+    suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome
     suspend fun shelve(scope: SyncScope, record: SyncDeadLetterRecord, lease: SyncScopeLease): Boolean
 }
 ```
@@ -266,6 +271,14 @@ The required atomicity and liveness:
   dead-letter state. That is what protects a newer in-flight patch from an older response.
 - **`releaseClaims` must not lose work.** A stale lease is a no-op; the outbox operation and
   its stable patch id survive.
+- **`confirmPulledDocument` records that the server state is now the local state.** It is
+  called after the engine has applied an inbound document, so the shadow may be confirmed
+  as up to date with the server. The adapter verifies the lease atomically and reports
+  `ScopeGone` for a stale lease (and then changes nothing), `Superseded` when a newer
+  confirmed version already exists (and then changes nothing), and `Confirmed` when the
+  shadow now carries the confirmed version. A shadow that does not exist yet is inserted.
+  A confirmed shadow keeps its in-flight marker and its fields, so a pending local push is
+  not disturbed by an inbound apply.
 - **`shelve` is compare-before-shelve.** For the outbound kinds the adapter finds the
   outbox record by operation id, verifies its scope, finds the shadow and requires
   `shadow.inFlightPatchId == record.operationId`; only then may it store the dead letter,

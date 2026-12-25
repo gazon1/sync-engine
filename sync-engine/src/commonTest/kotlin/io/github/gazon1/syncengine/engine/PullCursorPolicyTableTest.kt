@@ -150,7 +150,7 @@ class PullCursorPolicyTableTest {
                 nextCursor = null,
                 hasMore = true,
                 expectedStatus = PullStatus.HELD,
-                expectedReason = "invalid-page:has-more-without-next-cursor",
+                expectedReason = "invalid-page:events-without-next-cursor",
                 expectedApplied = 0,
                 expectedCommits = 0,
                 expectedFetches = 1,
