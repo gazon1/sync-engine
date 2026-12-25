@@ -10,6 +10,7 @@ keep the release policy itself under test. The release process itself is documen
 | --- | --- | --- | --- |
 | Build | `.github/workflows/build.yml` | push to `main`, pull request to `main`, manual | build, test, lint, coverage, release policy, CI gate, release |
 | Semantic release | `.github/workflows/semantic-release.yml` | called by the Build workflow, or manual | dry run or publication of a release |
+| Verify a published release | `.github/workflows/verify-release.yml` | manual | verify an already published tag from clean JitPack consumers again |
 
 The Build workflow contains these jobs:
 
@@ -72,6 +73,14 @@ artifacts is a separate concern and lives in `gradle/library-publication.gradle.
   consumers.
 
 The workflow is serialised per branch and never cancels a running release.
+
+## The verification workflow
+
+`.github/workflows/verify-release.yml` verifies one published tag (`vX.Y.Z`) from clean external
+JVM and Android consumers. It is the retry path for a post-release verification that failed for a
+reason that is not a defect of the release itself - a JitPack outage or a rate limit. It writes
+nothing: no version, no tag, no release, no artifact. The only input is the tag, the token is
+read-only and the only output is the run summary.
 
 ## Permissions
 

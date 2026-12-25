@@ -70,9 +70,10 @@ for the release policy, the baseline-tag migration and the recovery path, and
 ## Installation
 
 The two production artifacts are distributed through [JitPack](https://jitpack.io/) as ordinary
-Gradle dependencies. No release has been published yet: the coordinates below become resolvable
-as soon as the release pipeline publishes the first tag, and the release notes of that tag record
-the JitPack build that verified them. The repository setup is:
+Gradle dependencies. The coordinates below are published by the release pipeline, and every
+published tag is verified from clean JVM and Android consumers before the release is announced.
+The JitPack build of a release is public at
+`https://jitpack.io/com/github/gazon1/sync-engine/<tag>/build.log`. The repository setup is:
 
 ```kotlin
 // settings.gradle.kts
