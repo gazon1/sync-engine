@@ -33,6 +33,22 @@ Concrete adapters live in consumer applications. SingularityApp's existing :core
 
 Reusable fakes and scenarios live in commonTest source sets, not a third production module.
 
+## Test support
+
+The reusable deterministic fakes and scenarios of the two production modules live in their
+commonTest source sets. They are not published and not visible to a consumer, and they are
+not a separate artifact: a test-support module would be a third published module without a
+runtime consumer. A consumer writes its own fakes for its own ports.
+
+## The independent consumer
+
+The proof that the library is reusable outside the source application is a separate Gradle
+build outside the root project: samples/local-consumer. It resolves the two artifacts from a
+local staging repository (no project substitution), implements its own transport, storage,
+cursor, applier, scope and clock ports and runs one deterministic end-to-end scenario. The
+Android consumer of the same build resolves the AAR variants and compiles against the public
+API. The script scripts/test-local-consumer.sh runs the proof and the metadata check.
+
 ## Out of scope
 
 - Application entities and mapping.

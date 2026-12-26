@@ -225,6 +225,56 @@ async function main() {
         assert.notEqual(lint("").status, 0, "an empty message fails");
     });
 
+    await test("the commitlint policy does not limit the length of the header", () => {
+        const config = require(path.join(ROOT, "commitlint.config.js"));
+        assert.deepEqual(
+            config.rules["header-max-length"],
+            [0, "always"],
+            "the length of the header is the only rule that is switched off",
+        );
+        assert.deepEqual(
+            config.extends,
+            ["@commitlint/config-conventional"],
+            "the Conventional Commits preset stays in force",
+        );
+
+        const lint = (message) =>
+            runProcess(path.join(ROOT, "node_modules/.bin/commitlint"), [], {
+                cwd: ROOT,
+                input: message + "\n",
+                encoding: "utf8",
+            });
+
+        // A header that states the whole subject of the change is longer than
+        // the 100 characters the preset allows, and it is accepted.
+        const longHeader =
+            "feat(sync-engine): a very long subject that states the whole subject of the " +
+            "change and goes well past one hundred characters to prove the limit is gone";
+        assert.ok(longHeader.length > 100, "the header of the case is longer than 100 characters");
+        assert.equal(lint(longHeader).status, 0, "a long conventional header passes");
+        assert.equal(lint("feat(sync-engine): a patch").status, 0, "a short header still passes");
+
+        // Every other rule of the preset still holds: the message has to be a
+        // conventional commit, and only the length of its header is free.
+        assert.notEqual(lint("push a patch").status, 0, "a message without a type fails");
+        assert.notEqual(
+            lint("unknown(sync-engine): a patch").status,
+            0,
+            "a message with a type outside the list fails",
+        );
+        assert.notEqual(lint("feat(sync-engine):").status, 0, "a message without a subject fails");
+        assert.notEqual(
+            lint("feat(sync-engine): a patch.").status,
+            0,
+            "a subject with a full stop fails",
+        );
+        assert.notEqual(
+            lint("feat(sync-engine): a patch\n\n" + "x".repeat(150)).status,
+            0,
+            "a long line of the body still fails",
+        );
+    });
+
     await test("no competing manual release mechanism exists", () => {
         for (const removed of [
             ".github/workflows/release.yml",

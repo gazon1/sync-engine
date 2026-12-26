@@ -5,6 +5,13 @@ package io.github.gazon1.syncengine.contract
  * scope; the engine has no account-selection policy of its own.
  */
 public interface SyncScopeProvider {
+    /**
+     * The scope the engine may work on, or null when there is no active scope.
+     * The engine has no account-selection policy of its own: the consumer
+     * decides which account and profile are eligible.
+     *
+     * A null result is not a failure. Cancellation propagates to the caller.
+     */
     public suspend fun currentScope(): SyncScope?
 }
 
@@ -23,6 +30,23 @@ public interface SyncScopeProvider {
  * serialized as server authorization identity.
  */
 public interface SyncTransport {
+    /**
+     * Delivers one batch of [patches] for the push cycle [scope].
+     *
+     * The adapter derives the server identity from the authenticated session;
+     * no owner or profile id in the request may override it. Each patch keeps
+     * its own originating scope in [SyncScopedPatch.scope], so a mixed batch can
+     * be routed per patch. The request is bound to the incarnation of [lease]:
+     * a stale lease must be rejected instead of being served with a newer
+     * session.
+     *
+     * A partial result is valid: every patch settles on its own outcome. A
+     * protocol failure of the whole batch is reported as an exception, and the
+     * engine turns it into a delivery-unknown outcome per patch, so no patch
+     * is silently reported as delivered.
+     *
+     * Cancellation propagates to the caller.
+     */
     public suspend fun push(
         scope: SyncScope,
         patches: List<SyncScopedPatch>,
@@ -134,11 +158,56 @@ public interface SyncStorage {
         lease: SyncScopeLease,
     )
 
+    /**
+     * Loads the shadow record of one document of [scope], or null when the
+     * consumer has no shadow for it.
+     *
+     * The engine uses the shadow as the guard of the in-flight state: a
+     * missing record means the consumer has no confirmed version and no
+     * in-flight marker for that document.
+     */
     public suspend fun loadShadow(
         scope: SyncScope,
         documentType: String,
         documentId: String,
     ): SyncShadowRecord?
+
+    /**
+     * Confirms the state the server holds for one pulled document.
+     *
+     * The pull calls this after an inbound event was applied successfully, so
+     * that the confirmed shadow state follows the server: the next outbound
+     * diff is taken against what the server holds and not against a stale
+     * snapshot. This is the only operation that writes the confirmed state of
+     * an inbound document; the event applier writes the application state and
+     * does not write the confirmed state.
+     *
+     * The adapter must, in one atomic operation:
+     *
+     * - verify that [lease] is still the live lease of [scope] and, when the
+     *   consumer maps the document type to another scope (an account-scoped
+     *   document belongs to the account, not to the profile the pull works in),
+     *   that the scope the shadow lives in is live as well. A stale lease
+     *   returns [SyncShadowConfirmationOutcome.ScopeGone] without writing
+     *   anything;
+     * - write the confirmed version and the confirmed fields of
+     *   [confirmation] into the shadow of the document, inserting the shadow
+     *   when it does not exist yet, because a document this device never pushed
+     *   has no shadow until the server holds it;
+     * - leave the in-flight marker and the in-flight fields of the shadow
+     *   untouched. A pull confirmation moves the confirmed state only: it must
+     *   neither clear nor promote an in-flight operation, and an in-flight
+     *   operation that is newer than the confirmation keeps its marker.
+     *
+     * A shadow that already holds a newer confirmed version is not overwritten:
+     * the operation returns [SyncShadowConfirmationOutcome.Superseded] and
+     * writes nothing, so an old pull cannot overwrite a newer confirmed state.
+     */
+    public suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome
 
     /**
      * Stores [record] in the dead-letter set for its original [record.scope]
@@ -183,8 +252,23 @@ public interface SyncStorage {
  * account/session switches.
  */
 public interface SyncCursorStore {
+    /**
+     * Captures the current cursor of [scope] together with the lease of the
+     * live scope incarnation, or null when the scope has no cursor yet.
+     *
+     * The captured lease is the guard of the later commit: it has to stay
+     * live until the checkpoint is committed.
+     */
     public suspend fun capture(scope: SyncScope): CursorCheckpoint?
 
+    /**
+     * Advances the cursor of [checkpoint] to [nextCursor], but only while the
+     * captured lease is still the live lease of that scope.
+     *
+     * A stale lease must leave the cursor unchanged: the commit is the point
+     * where the engine promises that the applied events are durable, so it may
+     * not happen after the scope was deleted, recreated or switched.
+     */
     public suspend fun commit(
         checkpoint: CursorCheckpoint,
         nextCursor: SyncCursor,
@@ -201,6 +285,18 @@ public interface SyncCursorStore {
  * [ApplyOutcome.ScopeGone] without changing any state.
  */
 public interface SyncEventApplier {
+    /**
+     * Applies one [event] of [scope] and reports what happened.
+     *
+     * The applier owns the application state and decides the outcome. The
+     * engine acts on it: [ApplyOutcome.Applied], [ApplyOutcome.Skipped] and
+     * [ApplyOutcome.Superseded] let the cursor advance, every other outcome
+     * holds it at the last safe checkpoint.
+     *
+     * The lease check and the mutation belong to the same atomic boundary of
+     * the consumer. A stale lease is reported as [ApplyOutcome.ScopeGone]
+     * without any state change. Cancellation propagates to the caller.
+     */
     public suspend fun apply(
         scope: SyncScope,
         lease: SyncScopeLease,
@@ -216,5 +312,14 @@ public interface SyncEventApplier {
  * suppressed. Observer calls must not recursively trigger sync work.
  */
 public interface SyncDiagnostics {
+    /**
+     * Receives one typed event.
+     *
+     * The call must not block and must not trigger sync work; the engine
+     * isolates an ordinary [Exception] of the observer and counts it, so a
+     * failing observer cannot change the result of the operation nor mask the
+     * failure the operation was already reporting. A fatal [Error] is not
+     * suppressed.
+     */
     public fun record(event: SyncDiagnosticEvent)
 }

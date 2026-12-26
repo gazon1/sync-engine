@@ -30,6 +30,8 @@ The CI workflow contains these jobs:
 | `jvm-build` | JVM build | builds the JVM artifacts and the examples |
 | `android-compile` | Android compilation | compiles the Android targets of both production modules |
 | `static-checks` | Static checks | ktlint, Detekt, the workflow parity checks, the action pins, actionlint and yamllint |
+| `consumer` | Independent consumer | publishes the two production artifacts into a staging repository and resolves them from an isolated consumer build outside the root project; the lane rejects a forbidden dependency in the published metadata, in the compile graph and in the runtime graph of both targets |
+| `api-and-docs` | Public API and documentation | verifies the binary API baseline and generates the API documentation from the KDoc |
 | `release-policy` | Release automation policy | `commitlint` over the commits and the pull request title, and `scripts/test-release-policy.sh` |
 | `ci-gate` | **CI gate** | aggregate status check: succeeds only when every required lane succeeded |
 | `release` | Semantic release | publishes a release, only on a push to `main` after the CI gate succeeded |
@@ -50,7 +52,9 @@ The release policy is tested like any other behaviour of this repository:
 * `commitlint` checks the commit messages of the push (and the pull request title) against the
   Conventional Commits rules that `semantic-release` uses to calculate a version; the
   configuration is `commitlint.config.js`, which ignores the merge commits and the placeholder
-  messages of the branch automation, because those carry no Conventional Commits type;
+  messages of the branch automation, because those carry no Conventional Commits type. The
+  length of the header is not limited: the `header-max-length` rule of the preset is the only
+  rule that is switched off, so a pull request title may state the whole subject of the change;
 * `scripts/test-release-policy.sh` runs `scripts/tests/test-release-policy.cjs`, which asserts the
   release rules, the version synchronization, the changelog decision, the guarded workflow, the
   release state machine and an end-to-end `semantic-release` run against a temporary local Git
@@ -68,6 +72,8 @@ just ci::engine-tests                               # the engine-tests lane
 just ci::jvm-build                                  # the jvm-build lane
 just ci::android-compile                            # the android-compile lane
 just ci::static-checks                              # the static-checks lane
+just ci::consumer                                   # the consumer lane
+just ci::api-and-docs                               # the api-and-docs lane
 just ci::release-policy                             # the release-policy lane
 ./gradlew build check                               # the build and test lanes
 ./gradlew detektAll                                 # the Detekt part of the static lane

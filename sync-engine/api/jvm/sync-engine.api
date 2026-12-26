@@ -1,0 +1,135 @@
+public final class io/github/gazon1/syncengine/engine/HlcEngine {
+	public fun <init> (Ljava/lang/String;Lio/github/gazon1/syncengine/contract/HlcStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/MonotonicClock;)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/github/gazon1/syncengine/contract/HlcStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/MonotonicClock;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun awaitReady (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun current (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun elapsedNanos (J)Ljava/lang/Long;
+	public final fun monotonicNowNanos ()Ljava/lang/Long;
+	public final fun tick (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun tock (Lio/github/gazon1/syncengine/contract/HlcTimestamp;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class io/github/gazon1/syncengine/engine/PullPhase {
+	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/SyncEventApplier;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;Lio/github/gazon1/syncengine/contract/MonotonicClock;II)V
+	public synthetic fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/SyncEventApplier;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;Lio/github/gazon1/syncengine/contract/MonotonicClock;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun run (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun run$default (Lio/github/gazon1/syncengine/engine/PullPhase;Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class io/github/gazon1/syncengine/engine/PullPhaseKt {
+	public static final field DEFAULT_PULL_PAGE_LIMIT I
+}
+
+public final class io/github/gazon1/syncengine/engine/PullResult {
+	public fun <init> (Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;)V
+	public synthetic fun <init> (Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/github/gazon1/syncengine/engine/PullStatus;
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun component4 ()I
+	public final fun component5 ()I
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;)Lio/github/gazon1/syncengine/engine/PullResult;
+	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/PullResult;Lio/github/gazon1/syncengine/engine/PullStatus;IIIILjava/lang/String;ILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/PullResult;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApplied ()I
+	public final fun getDropped ()I
+	public final fun getPages ()I
+	public final fun getReasonCode ()Ljava/lang/String;
+	public final fun getReceived ()I
+	public final fun getStatus ()Lio/github/gazon1/syncengine/engine/PullStatus;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/engine/PullStatus : java/lang/Enum {
+	public static final field COMMITTED Lio/github/gazon1/syncengine/engine/PullStatus;
+	public static final field FAILED Lio/github/gazon1/syncengine/engine/PullStatus;
+	public static final field HELD Lio/github/gazon1/syncengine/engine/PullStatus;
+	public static final field SCOPE_GONE Lio/github/gazon1/syncengine/engine/PullStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/github/gazon1/syncengine/engine/PullStatus;
+	public static fun values ()[Lio/github/gazon1/syncengine/engine/PullStatus;
+}
+
+public final class io/github/gazon1/syncengine/engine/PushPhase {
+	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;Lio/github/gazon1/syncengine/contract/MonotonicClock;II)V
+	public synthetic fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;Lio/github/gazon1/syncengine/contract/MonotonicClock;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun run (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun run$default (Lio/github/gazon1/syncengine/engine/PushPhase;Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class io/github/gazon1/syncengine/engine/PushPhaseKt {
+	public static final field DEFAULT_MAX_ATTEMPTS I
+	public static final field DEFAULT_PUSH_BATCH_LIMIT I
+}
+
+public final class io/github/gazon1/syncengine/engine/PushSummary {
+	public fun <init> (IIIII)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun component4 ()I
+	public final fun component5 ()I
+	public final fun copy (IIIII)Lio/github/gazon1/syncengine/engine/PushSummary;
+	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/PushSummary;IIIIIILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/PushSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAccepted ()I
+	public final fun getDeadLettered ()I
+	public final fun getProcessed ()I
+	public final fun getReleasedClaims ()I
+	public final fun getRetried ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/engine/SyncCoordinator {
+	public fun <init> ()V
+	public final fun requestCycle (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class io/github/gazon1/syncengine/engine/SyncCycleResult {
+}
+
+public final class io/github/gazon1/syncengine/engine/SyncCycleResult$Coalesced : io/github/gazon1/syncengine/engine/SyncCycleResult {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/engine/SyncCycleResult$Coalesced;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/engine/SyncCycleResult$NoScope : io/github/gazon1/syncengine/engine/SyncCycleResult {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/engine/SyncCycleResult$NoScope;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/engine/SyncCycleResult$Ran : io/github/gazon1/syncengine/engine/SyncCycleResult {
+	public fun <init> (Lio/github/gazon1/syncengine/engine/PushSummary;Lio/github/gazon1/syncengine/engine/PullResult;Ljava/lang/Long;)V
+	public final fun component1 ()Lio/github/gazon1/syncengine/engine/PushSummary;
+	public final fun component2 ()Lio/github/gazon1/syncengine/engine/PullResult;
+	public final fun component3 ()Ljava/lang/Long;
+	public final fun copy (Lio/github/gazon1/syncengine/engine/PushSummary;Lio/github/gazon1/syncengine/engine/PullResult;Ljava/lang/Long;)Lio/github/gazon1/syncengine/engine/SyncCycleResult$Ran;
+	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/SyncCycleResult$Ran;Lio/github/gazon1/syncengine/engine/PushSummary;Lio/github/gazon1/syncengine/engine/PullResult;Ljava/lang/Long;ILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/SyncCycleResult$Ran;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDurationNanos ()Ljava/lang/Long;
+	public final fun getPull ()Lio/github/gazon1/syncengine/engine/PullResult;
+	public final fun getPush ()Lio/github/gazon1/syncengine/engine/PushSummary;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/github/gazon1/syncengine/engine/SyncEngine {
+	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncScopeProvider;Lio/github/gazon1/syncengine/engine/PushPhase;Lio/github/gazon1/syncengine/engine/PullPhase;Lio/github/gazon1/syncengine/engine/SyncCoordinator;Lio/github/gazon1/syncengine/contract/MonotonicClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;)V
+	public synthetic fun <init> (Lio/github/gazon1/syncengine/contract/SyncScopeProvider;Lio/github/gazon1/syncengine/engine/PushPhase;Lio/github/gazon1/syncengine/engine/PullPhase;Lio/github/gazon1/syncengine/engine/SyncCoordinator;Lio/github/gazon1/syncengine/contract/MonotonicClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun requestSync (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class io/github/gazon1/syncengine/engine/SyncPatchBuilder {
+	public static final field INSTANCE Lio/github/gazon1/syncengine/engine/SyncPatchBuilder;
+	public final fun coalesceOperations (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
+	public final fun diffOperations (Ljava/util/Map;Ljava/util/Map;)Ljava/util/List;
+	public final fun sameDocument (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z
+}
+

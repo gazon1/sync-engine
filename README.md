@@ -20,7 +20,17 @@ Reusable Kotlin Multiplatform synchronization engine for **Android and JVM**.
 | `:examples` | Small JVM usage examples, separate from production modules. |
 | `:docs` | Aggregated API documentation and architecture material. |
 
-Reusable fakes and deterministic scenarios live in `commonTest` source sets of the two production modules, not in a separate production module. Concrete persistence and transport adapters live in consumer applications; core modules must not depend on Room.
+There are exactly two production artifacts. There is no test-support artifact: reusable fakes
+and deterministic scenarios live in the `commonTest` source sets of the two production
+modules, where they are neither published nor visible to a consumer. Concrete persistence and
+transport adapters live in consumer applications; core modules must not depend on Room.
+
+The repository additionally carries two **fixtures that are not modules of the library**:
+
+| Fixture | Purpose |
+| --- | --- |
+| `samples/local-consumer` | An independent consumer: a separate Gradle build outside the root project that resolves the published artifacts and runs one deterministic end-to-end scenario with its own ports. |
+| `samples/jitpack-consumer` | The verification of an already published release from clean external JitPack consumers. |
 
 ## Architecture
 
@@ -33,6 +43,13 @@ Fetch -> Validate -> Apply -> Commit
 The cursor advances only after the corresponding remote changes have been safely applied. Fetching remote data and mutating local state are separate operations. Validation ownership and page/cursor safety are defined in the contract specification.
 
 See [contract specification](docs/spec/sync-contract.md), [architecture overview](docs/architecture/overview.md), [behavioral invariants](docs/architecture/invariants.md), [ADR 0001](docs/adr/0001-module-boundaries.md), and [ADR 0002](docs/adr/0002-sync-contract.md).
+
+A consumer implements the ports of the contract and gets the orchestration of the engine. The
+[consumer guide](docs/consumer-guide.md) describes the ports, the required atomicity and
+liveness, the guarantees and the limitations; the
+[API governance](docs/api-governance.md) states the pre-stable policy and the validation of
+the public API. The [source-test traceability matrix](docs/architecture/source-test-traceability.md)
+records where every regression scenario of the source application lives now.
 
 ## Build
 
@@ -47,7 +64,14 @@ just --list
 ./gradlew detektAll
 python3 scripts/ktlint-lint.py --require
 ./gradlew :koverXmlReport :koverHtmlReport :koverVerify
+./gradlew checkKotlinAbi                    # the public API matches the committed baseline
+scripts/test-local-consumer.sh              # the independent consumer resolves the artifacts
 ```
+
+The public API of the two production modules is validated against a committed binary API
+baseline (`sync-contract/api/jvm/sync-contract.api`, `sync-engine/api/jvm/sync-engine.api`).
+An intentional API change updates the baseline with
+`./gradlew :sync-contract:updateKotlinAbi :sync-engine:updateKotlinAbi`.
 
 Coverage is aggregated only for the production modules (`:sync-contract` and `:sync-engine`).
 

@@ -12,7 +12,16 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 public data class SyncScope(
+    /**
+     * The local owner the data belongs to. It is partitioning metadata and
+     * never an authorization credential: the server identity comes from the
+     * authenticated session of the transport.
+     */
     val ownerId: String,
+    /**
+     * The profile within the owner. The empty string denotes the account-wide
+     * scope; the adapter decides what that empty profile means.
+     */
     val profileId: String,
 ) {
     init {
@@ -26,6 +35,10 @@ public data class SyncScope(
 /** Stable consumer-provided HLC node identity. The library never generates one. */
 @Serializable
 public data class SyncIdentity(
+    /**
+     * The stable id of this node in the HLC. The library never generates one:
+     * the consumer owns the identity and persists it.
+     */
     val nodeId: String,
 ) {
     init {

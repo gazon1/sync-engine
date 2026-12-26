@@ -189,6 +189,61 @@ jobs:
           sync-engine/build/reports/detekt/
         if-no-files-found: warn
         retention-days: 7
+  consumer:
+    name: Independent consumer
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+    - name: Set up JDK 21
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+    - name: Ensure Android platform 36
+      run: |-
+        set -euo pipefail
+        sdk_root="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+        if [ -z "$sdk_root" ]; then
+          echo "::error::no Android SDK found (ANDROID_SDK_ROOT and ANDROID_HOME are unset)" >&2
+          exit 1
+        fi
+        if [ -f "$sdk_root/platforms/android-36/android.jar" ]; then
+          echo "platforms;android-36 is already on the runner"
+          exit 0
+        fi
+        sdkmanager="$(find "$sdk_root/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort | tail -1 || true)"
+        if [ -z "$sdkmanager" ]; then
+          echo "::error::no sdkmanager under $sdk_root/cmdline-tools" >&2
+          exit 1
+        fi
+        yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+        "$sdkmanager" "platforms;android-36"
+    - name: Resolve the published artifacts from an isolated consumer
+      run: scripts/test-local-consumer.sh
+  api-and-docs:
+    name: Public API and documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+    - name: Set up JDK 21
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+    - name: Verify the public API baseline
+      run: ./gradlew checkKotlinAbi --console=plain
+    - name: Generate the API documentation
+      run: ./gradlew :docs:dokkaGeneratePublicationHtml --console=plain
   release-policy:
     name: Release automation policy
     runs-on: ubuntu-latest
@@ -226,6 +281,8 @@ jobs:
     - jvm-build
     - android-compile
     - static-checks
+    - consumer
+    - api-and-docs
     - release-policy
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -235,13 +292,15 @@ jobs:
       JVM_BUILD: ${{ needs.jvm-build.result }}
       ANDROID_COMPILE: ${{ needs.android-compile.result }}
       STATIC_CHECKS: ${{ needs.static-checks.result }}
+      CONSUMER: ${{ needs.consumer.result }}
+      API_AND_DOCS: ${{ needs.api-and-docs.result }}
       RELEASE_POLICY: ${{ needs.release-policy.result }}
     steps:
     - name: Verify every required lane succeeded
       run: |-
         set -euo pipefail
         failed=0
-        for pair in   "contract-tests:${CONTRACT_TESTS}"   "engine-tests:${ENGINE_TESTS}"   "jvm-build:${JVM_BUILD}"   "android-compile:${ANDROID_COMPILE}"   "static-checks:${STATIC_CHECKS}"   "release-policy:${RELEASE_POLICY}"; do
+        for pair in   "contract-tests:${CONTRACT_TESTS}"   "engine-tests:${ENGINE_TESTS}"   "jvm-build:${JVM_BUILD}"   "android-compile:${ANDROID_COMPILE}"   "static-checks:${STATIC_CHECKS}"   "consumer:${CONSUMER}"   "api-and-docs:${API_AND_DOCS}"   "release-policy:${RELEASE_POLICY}"; do
           name="${pair%%:*}"
           result="${pair#*:}"
           if [ "$result" != "success" ]; then

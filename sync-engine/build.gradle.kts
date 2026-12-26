@@ -12,6 +12,10 @@ plugins {
 apply(from = rootProject.file("gradle/library-publication.gradle.kts"))
 
 kotlin {
+    @OptIn(org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation::class)
+    abiValidation {
+        // Enabling the block is enough; the `enabled` property was removed.
+    }
     explicitApi()
     jvmToolchain(21)
     jvm()

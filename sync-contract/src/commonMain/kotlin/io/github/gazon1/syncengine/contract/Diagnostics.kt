@@ -11,11 +11,32 @@ package io.github.gazon1.syncengine.contract
  * it is not part of the serializable contract.
  */
 public data class SyncDiagnosticEvent(
+    /**
+     * The identity of the synchronization cycle the event belongs to, or null
+     * when the stage ran outside a cycle. The same id correlates the events of
+     * the coordinator, the push and the pull of one cycle.
+     */
     val cycleId: String?,
+    /**
+     * The correlation id of the operation the event is about - a patch id, an
+     * event id or another opaque operation identity - or null when the stage
+     * has no such identity. It is never an owner, profile or document id.
+     */
     val operationId: String?,
+    /** The stage that emitted the event. */
     val stage: SyncDiagnosticStage,
+    /** The typed outcome of the stage. */
     val outcome: SyncDiagnosticOutcome,
+    /**
+     * The elapsed duration of the stage in nanoseconds, or null when the
+     * stage did not measure one. The duration comes from the monotonic clock,
+     * never from the wall clock, so a clock rollback cannot make it negative.
+     */
     val durationNanos: Long? = null,
+    /**
+     * A stable, non-sensitive code of the outcome, or null when the outcome
+     * needs no further explanation. It never carries a payload.
+     */
     val reasonCode: String? = null,
 ) {
     init {

@@ -16,12 +16,26 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 public sealed interface PushOutcome {
+    /**
+     * The stable identity of the operation this outcome belongs to. The
+     * engine keeps it across retries: a retry of the same operation carries
+     * the same patch id, and a batch result may not repeat it.
+     */
     public val patchId: String
 
+    /**
+     * The server accepted the patch. [serverVersion] is the version the
+     * server assigned, or null when the server did not report one; the
+     * consumer promotes its shadow to that version when it is known.
+     */
     @Serializable
     @SerialName("Accepted")
     public data class Accepted(
         override val patchId: String,
+        /**
+         * The version the server assigned, or null when the server did not
+         * report one.
+         */
         val serverVersion: Long?,
     ) : PushOutcome {
         init {
@@ -32,10 +46,22 @@ public sealed interface PushOutcome {
         }
     }
 
+    /**
+     * The patch lost an optimistic-concurrency race. This is not a terminal
+     * rejection: the operation keeps its identity and its retry budget, and
+     * the conflict is resolved by the consumer on the next attempt.
+     *
+     * [serverVersion] is the version the server holds, or null when the
+     * server did not report one.
+     */
     @Serializable
     @SerialName("Conflict")
     public data class Conflict(
         override val patchId: String,
+        /**
+         * The version the server holds, or null when the server did not report
+         * one.
+         */
         val serverVersion: Long?,
     ) : PushOutcome {
         init {
@@ -46,10 +72,17 @@ public sealed interface PushOutcome {
         }
     }
 
+    /**
+     * The server rejected the patch definitively. The operation must not be
+     * retried as-is: the engine shelves it as a terminal outbound rejection.
+     *
+     * [reasonCode] is a stable, non-sensitive code of the server's choice.
+     */
     @Serializable
     @SerialName("TerminalRejected")
     public data class TerminalRejected(
         override val patchId: String,
+        /** A stable, non-sensitive code of the rejection. */
         val reasonCode: String,
     ) : PushOutcome {
         init {
@@ -58,10 +91,18 @@ public sealed interface PushOutcome {
         }
     }
 
+    /**
+     * The server failed transiently. The operation keeps its identity and its
+     * remaining retry budget; the engine releases the claim and retries it
+     * later.
+     *
+     * [reasonCode] is a stable, non-sensitive code of the server's choice.
+     */
     @Serializable
     @SerialName("RetryableFailure")
     public data class RetryableFailure(
         override val patchId: String,
+        /** A stable, non-sensitive code of the transient failure. */
         val reasonCode: String,
     ) : PushOutcome {
         init {
@@ -70,10 +111,19 @@ public sealed interface PushOutcome {
         }
     }
 
+    /**
+     * The request may have reached the server, but the response was lost. The
+     * outcome is ambiguous and is deliberately distinct from a rejection: the
+     * operation keeps its identity, so a later attempt cannot settle it as if
+     * it had never been delivered.
+     *
+     * [reasonCode] is a stable, non-sensitive code of the transport's choice.
+     */
     @Serializable
     @SerialName("DeliveryUnknown")
     public data class DeliveryUnknown(
         override val patchId: String,
+        /** A stable, non-sensitive code of the ambiguous delivery. */
         val reasonCode: String,
     ) : PushOutcome {
         init {
@@ -90,6 +140,10 @@ public sealed interface PushOutcome {
  */
 @Serializable
 public data class PushBatchResult(
+    /**
+     * The per-patch outcomes of the batch. Every patch of the batch settles
+     * on exactly one outcome; a partial result is valid.
+     */
     val outcomes: List<PushOutcome>,
 ) {
     init {

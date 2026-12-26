@@ -101,6 +101,14 @@ public class HlcEngine(
     public fun elapsedNanos(sinceNanos: Long): Long? =
         monotonicClock?.let { it.nowNanos() - sinceNanos }
 
+    /**
+     * The current monotonic reading in nanoseconds, or null when the engine
+     * was created without a monotonic clock.
+     *
+     * Only the difference between two readings is meaningful. The value is
+     * never persisted and never leaves the process: the wall clock remains
+     * the time of the persisted timestamps.
+     */
     public fun monotonicNowNanos(): Long? = monotonicClock?.nowNanos()
 
     private suspend fun persistForward(timestamp: HlcTimestamp) {

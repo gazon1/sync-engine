@@ -19,6 +19,13 @@ module.exports = {
         (message) => /^[,.]+$/.test(String(message).trim()),
     ],
     rules: {
+        // The length of the header is not a rule of this repository. The
+        // Conventional Commits preset limits the header to 100 characters, and
+        // that limit blocks a pull request whose title states the whole subject
+        // of the change. Only the length rule is switched off: the format of
+        // the message, its type and every other rule of the preset stay in
+        // force, and a message that is not a conventional commit still fails.
+        "header-max-length": [0, "always"],
         // `spec` marks the changes of the normative sync contract specification. The
         // type takes no part in the release calculation, exactly like `docs` and `ci`.
         "type-enum": [

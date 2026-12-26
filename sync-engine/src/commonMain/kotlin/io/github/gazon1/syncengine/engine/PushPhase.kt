@@ -1,11 +1,11 @@
 package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.DeadLetterKind
+import io.github.gazon1.syncengine.contract.MonotonicClock
 import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
 import io.github.gazon1.syncengine.contract.SyncCursorStore
 import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
-import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
@@ -31,10 +31,21 @@ public const val DEFAULT_PUSH_BATCH_LIMIT: Int = 100
 
 /** Summary of one push phase run, for tests and diagnostics. */
 public data class PushSummary(
+    /** The number of outbox records the phase handled. */
     val processed: Int,
+    /** The number of records the server accepted. */
     val accepted: Int,
+    /**
+     * The number of records that keep their identity and are retried later:
+     * a transient failure or an ambiguous delivery.
+     */
     val retried: Int,
+    /** The number of records that were shelved as dead letters. */
     val deadLettered: Int,
+    /**
+     * The number of claims that were released without a settlement, for
+     * example because the cycle was cancelled or the scope was lost.
+     */
     val releasedClaims: Int,
 )
 
@@ -47,6 +58,14 @@ public data class PushSummary(
  *
  * Concrete Supabase/RPC mapping, Room DAOs and auth stay in the consuming app; this
  * phase talks only to [SyncTransport] and [SyncStorage].
+ *
+ * Diagnostics: the phase emits its own typed events at the boundaries it owns
+ * (claim, transport request, per-patch settlement, dead-letter shelving, scope
+ * loss, cancellation). The events carry the correlation id of the cycle, the id
+ * of the patch they are about and a stable reason code; they never carry a
+ * payload, a credential or an owner identifier. [diagnostics] is optional:
+ * without an observer the phase behaves exactly the same, only without the
+ * events.
  */
 public class PushPhase(
     private val transport: SyncTransport,
@@ -54,6 +73,7 @@ public class PushPhase(
     private val cursorStore: SyncCursorStore,
     private val wallClock: WallClock,
     private val diagnostics: SyncDiagnostics? = null,
+    private val monotonicClock: MonotonicClock? = null,
     private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
     private val batchLimit: Int = DEFAULT_PUSH_BATCH_LIMIT,
 ) {
@@ -65,16 +85,25 @@ public class PushPhase(
     /**
      * Runs one push cycle for [scope]. Returns a summary. Cancellation releases the
      * claimed rows and rethrows [CancellationException].
+     *
+     * [cycleId] correlates the emitted diagnostics events with the other stages of
+     * the same cycle. It is optional: a standalone phase run has no cycle
+     * identity and emits events without one.
      */
-    public suspend fun run(scope: SyncScope): PushSummary {
+    public suspend fun run(
+        scope: SyncScope,
+        cycleId: String? = null,
+    ): PushSummary {
         val lease = cursorStore.captureLease(scope) ?: return PushSummary(0, 0, 0, 0, 0)
-        return runWithLease(scope, lease)
+        return runWithLease(scope, lease, cycleId)
     }
 
     internal suspend fun runWithLease(
         scope: SyncScope,
         lease: SyncScopeLease,
+        cycleId: String? = null,
     ): PushSummary {
+        val reporter = SyncDiagnosticsReporter(diagnostics, cycleId, monotonicClock)
         val now = wallClock.nowEpochMillis()
         var claimed: List<SyncOutboxRecord> = emptyList()
         var recordScopes: Map<String, SyncScope> = emptyMap()
@@ -84,6 +113,7 @@ public class PushPhase(
         val summary =
             try {
                 currentCoroutineContext().ensureActive()
+                reporter.record(SyncDiagnosticStage.CLAIM, SyncDiagnosticOutcome.STARTED)
                 // Claiming mutates storage before the result reaches us. Holding the
                 // claim call in a NonCancellable block lets us capture the exact claimed
                 // records before cancellation is observed, so the cleanup below can
@@ -103,13 +133,34 @@ public class PushPhase(
                     }
                 }
                 currentCoroutineContext().ensureActive()
+                reporter.record(
+                    SyncDiagnosticStage.CLAIM,
+                    if (claimed.isEmpty()) {
+                        SyncDiagnosticOutcome.SKIPPED
+                    } else {
+                        SyncDiagnosticOutcome.SUCCEEDED
+                    },
+                    reasonCode =
+                        if (claimed.isEmpty()) {
+                            SyncDiagnosticReasons.NO_PENDING_WORK
+                        } else {
+                            null
+                        },
+                )
                 if (claimed.isEmpty()) {
                     PushSummary(0, 0, 0, 0, 0)
                 } else {
-                    runClaimed(scope, lease, claimed, recordScopes)
+                    runClaimed(scope, lease, claimed, recordScopes, reporter)
                 }
             } catch (expectedError: Throwable) {
                 failure = expectedError
+                if (expectedError is CancellationException) {
+                    reporter.record(
+                        SyncDiagnosticStage.PUSH,
+                        SyncDiagnosticOutcome.CANCELLED,
+                        reasonCode = SyncDiagnosticReasons.CANCELLED,
+                    )
+                }
                 throw expectedError
             } finally {
                 if (claimed.isNotEmpty()) {
@@ -128,11 +179,25 @@ public class PushPhase(
         return summary
     }
 
+    /** What the phase does with one claimed record. */
+    private sealed interface Decision {
+        /** The outcome is settled through the guarded settlement of the adapter. */
+        data class Settle(
+            val outcome: PushOutcome,
+        ) : Decision
+
+        /** The record is shelved as a dead letter. */
+        data class DeadLetter(
+            val record: SyncDeadLetterRecord,
+        ) : Decision
+    }
+
     private suspend fun runClaimed(
         scope: SyncScope,
         lease: SyncScopeLease,
         claimed: List<SyncOutboxRecord>,
         recordScopes: Map<String, SyncScope>,
+        reporter: SyncDiagnosticsReporter,
     ): PushSummary {
         val patchIds = claimed.map { it.patch.patchId }
         // Key: the claimed patch's stable operation identity. Value: the exact
@@ -144,6 +209,7 @@ public class PushPhase(
         val expectedMarkers = patchIds.associateWith { SyncInFlightMarker(it) }
 
         if (!cursorStore.isLeaseCurrent(scope, lease)) {
+            reportScopeGone(reporter)
             return PushSummary(claimed.size, 0, 0, 0, 0)
         }
 
@@ -153,74 +219,45 @@ public class PushPhase(
                 patchIds = patchIds,
                 patches = claimed.map { SyncScopedPatch(scope = it.scope, patch = it.patch) },
                 lease = lease,
+                reporter = reporter,
             )
         currentCoroutineContext().ensureActive()
         if (!cursorStore.isLeaseCurrent(scope, lease)) {
+            reportScopeGone(reporter)
             return PushSummary(claimed.size, 0, 0, 0, 0)
         }
-
-        var accepted = 0
-        var retried = 0
-        var deadLettered = 0
 
         val byId = outcomes.associateBy { it.patchId }
         val settleable = mutableListOf<PushOutcome>()
         val deadLetters = mutableListOf<SyncDeadLetterRecord>()
         val timestamp = wallClock.nowEpochMillis()
+        var accepted = 0
+        var retried = 0
+        var deadLettered = 0
 
         for (record in claimed) {
             val patchId = record.patch.patchId
-            val outcome = byId[patchId]
-            val resolved = outcome ?: PushOutcome.DeliveryUnknown(patchId, "missing-response")
+            val resolved =
+                byId[patchId]
+                    ?: PushOutcome.DeliveryUnknown(patchId, SyncDiagnosticReasons.MISSING_RESPONSE)
+            when (val decision = decide(record, resolved, timestamp, reporter)) {
+                is Decision.Settle -> {
+                    when (decision.outcome) {
+                        is PushOutcome.Accepted -> accepted++
 
-            when (resolved) {
-                is PushOutcome.Accepted -> {
-                    accepted++
-                    settleable += resolved
-                }
+                        is PushOutcome.RetryableFailure,
+                        is PushOutcome.DeliveryUnknown,
+                        -> retried++
 
-                is PushOutcome.Conflict -> {
-                    // Lost optimistic-concurrency race: not a terminal rejection.
-                    settleable += resolved
-                }
-
-                is PushOutcome.TerminalRejected -> {
-                    deadLetters +=
-                        SyncDeadLetterRecord(
-                            scope = record.scope,
-                            operationId = patchId,
-                            kind = DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
-                            reasonCode = resolved.reasonCode,
-                            createdAtEpochMillis = timestamp,
-                            documentType = record.patch.documentType,
-                            documentId = record.patch.documentId,
-                            attempts = record.attempt + 1,
-                        )
-                }
-
-                is PushOutcome.RetryableFailure,
-                is PushOutcome.DeliveryUnknown,
-                -> {
-                    val reasonCode =
-                        (resolved as? PushOutcome.RetryableFailure)?.reasonCode
-                            ?: (resolved as PushOutcome.DeliveryUnknown).reasonCode
-                    val nextAttempt = record.attempt + 1
-                    if (nextAttempt >= maxAttempts) {
-                        deadLetters +=
-                            SyncDeadLetterRecord(
-                                scope = record.scope,
-                                operationId = patchId,
-                                kind = DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
-                                reasonCode = reasonCode,
-                                createdAtEpochMillis = timestamp,
-                                documentType = record.patch.documentType,
-                                documentId = record.patch.documentId,
-                                attempts = nextAttempt,
-                            )
-                    } else {
-                        retried++
-                        settleable += resolved
+                        is PushOutcome.Conflict,
+                        is PushOutcome.TerminalRejected,
+                        -> Unit
                     }
+                    settleable += decision.outcome
+                }
+
+                is Decision.DeadLetter -> {
+                    deadLetters += decision.record
                 }
             }
         }
@@ -233,15 +270,24 @@ public class PushPhase(
                 recordScopes = recordScopes,
                 lease = lease,
             )
+            reporter.record(SyncDiagnosticStage.SETTLE, SyncDiagnosticOutcome.SUCCEEDED)
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                reportScopeGone(reporter)
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
         }
         for (deadLetter in deadLetters) {
             if (storage.shelve(scope, deadLetter, lease)) {
                 deadLettered++
+                reporter.record(
+                    SyncDiagnosticStage.SETTLE,
+                    SyncDiagnosticOutcome.FAILED,
+                    operationId = deadLetter.operationId,
+                    reasonCode = reasonOfDeadLetter(deadLetter.kind),
+                )
             } else if (!cursorStore.isLeaseCurrent(scope, lease)) {
                 // The cycle's lease is gone; stop without further mutations.
+                reportScopeGone(reporter)
                 return PushSummary(claimed.size, 0, 0, 0, 0)
             }
             // Lease is current: the dead letter was skipped because the outbox
@@ -249,19 +295,7 @@ public class PushPhase(
             // response. Continue with the remaining independent operations.
         }
 
-        try {
-            diagnostics?.record(
-                SyncDiagnosticEvent(
-                    cycleId = null,
-                    operationId = null,
-                    stage = SyncDiagnosticStage.PUSH,
-                    outcome = SyncDiagnosticOutcome.SUCCEEDED,
-                    reasonCode = null,
-                ),
-            )
-        } catch (_: Exception) {
-            // Diagnostic observers cannot affect the push result.
-        }
+        reporter.record(SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.SUCCEEDED)
 
         return PushSummary(
             processed = claimed.size,
@@ -269,6 +303,138 @@ public class PushPhase(
             retried = retried,
             deadLettered = deadLettered,
             releasedClaims = 0,
+        )
+    }
+
+    /**
+     * Classifies one claimed record. The classification preserves the operation
+     * identity, the original scope and the retry budget of the record.
+     */
+    private fun decide(
+        record: SyncOutboxRecord,
+        resolved: PushOutcome,
+        timestamp: Long,
+        reporter: SyncDiagnosticsReporter,
+    ): Decision {
+        val patchId = record.patch.patchId
+        return when (resolved) {
+            is PushOutcome.Accepted -> {
+                reporter.record(
+                    SyncDiagnosticStage.PUSH,
+                    SyncDiagnosticOutcome.SUCCEEDED,
+                    operationId = patchId,
+                    reasonCode = SyncDiagnosticReasons.ACCEPTED,
+                )
+                Decision.Settle(resolved)
+            }
+
+            is PushOutcome.Conflict -> {
+                // Lost optimistic-concurrency race: not a terminal rejection.
+                reporter.record(
+                    SyncDiagnosticStage.PUSH,
+                    SyncDiagnosticOutcome.SUPERSEDED,
+                    operationId = patchId,
+                    reasonCode = SyncDiagnosticReasons.CONFLICT,
+                )
+                Decision.Settle(resolved)
+            }
+
+            is PushOutcome.TerminalRejected -> {
+                reporter.record(
+                    SyncDiagnosticStage.PUSH,
+                    SyncDiagnosticOutcome.FAILED,
+                    operationId = patchId,
+                    reasonCode = SyncDiagnosticReasons.TERMINAL_REJECTION,
+                )
+                Decision.DeadLetter(
+                    deadLetter(
+                        record = record,
+                        kind = DeadLetterKind.TERMINAL_OUTBOUND_REJECTION,
+                        reasonCode = resolved.reasonCode,
+                        attempts = record.attempt + 1,
+                        timestamp = timestamp,
+                    ),
+                )
+            }
+
+            is PushOutcome.RetryableFailure,
+            is PushOutcome.DeliveryUnknown,
+            -> {
+                val ambiguous = resolved is PushOutcome.DeliveryUnknown
+                val reasonCode =
+                    (resolved as? PushOutcome.RetryableFailure)?.reasonCode
+                        ?: (resolved as PushOutcome.DeliveryUnknown).reasonCode
+                reporter.record(
+                    SyncDiagnosticStage.PUSH,
+                    if (ambiguous) {
+                        SyncDiagnosticOutcome.UNKNOWN
+                    } else {
+                        SyncDiagnosticOutcome.RETRYING
+                    },
+                    operationId = patchId,
+                    reasonCode =
+                        if (ambiguous) {
+                            SyncDiagnosticReasons.DELIVERY_UNKNOWN
+                        } else {
+                            SyncDiagnosticReasons.RETRYABLE_FAILURE
+                        },
+                )
+                val nextAttempt = record.attempt + 1
+                if (nextAttempt >= maxAttempts) {
+                    Decision.DeadLetter(
+                        deadLetter(
+                            record = record,
+                            kind = DeadLetterKind.RETRY_BUDGET_EXHAUSTED,
+                            reasonCode = reasonCode,
+                            attempts = nextAttempt,
+                            timestamp = timestamp,
+                        ),
+                    )
+                } else {
+                    Decision.Settle(resolved)
+                }
+            }
+        }
+    }
+
+    private fun deadLetter(
+        record: SyncOutboxRecord,
+        kind: DeadLetterKind,
+        reasonCode: String,
+        attempts: Int,
+        timestamp: Long,
+    ): SyncDeadLetterRecord =
+        SyncDeadLetterRecord(
+            scope = record.scope,
+            operationId = record.patch.patchId,
+            kind = kind,
+            reasonCode = reasonCode,
+            createdAtEpochMillis = timestamp,
+            documentType = record.patch.documentType,
+            documentId = record.patch.documentId,
+            attempts = attempts,
+        )
+
+    private fun reasonOfDeadLetter(kind: DeadLetterKind): String =
+        when (kind) {
+            DeadLetterKind.RETRY_BUDGET_EXHAUSTED -> {
+                SyncDiagnosticReasons.DEAD_LETTER_RETRY_BUDGET
+            }
+
+            DeadLetterKind.TERMINAL_OUTBOUND_REJECTION -> {
+                SyncDiagnosticReasons.DEAD_LETTER_TERMINAL
+            }
+
+            DeadLetterKind.UNREADABLE_INBOUND -> {
+                SyncDiagnosticReasons.DEAD_LETTER_UNREADABLE
+            }
+        }
+
+    private fun reportScopeGone(reporter: SyncDiagnosticsReporter) {
+        reporter.record(
+            SyncDiagnosticStage.SCOPE,
+            SyncDiagnosticOutcome.FAILED,
+            reasonCode = SyncDiagnosticReasons.SCOPE_GONE,
         )
     }
 
@@ -295,7 +461,9 @@ public class PushPhase(
         patchIds: List<String>,
         patches: List<SyncScopedPatch>,
         lease: SyncScopeLease,
+        reporter: SyncDiagnosticsReporter,
     ): List<PushOutcome> {
+        reporter.record(SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.STARTED)
         val result: PushBatchResult =
             try {
                 transport.push(scope, patches, lease)
@@ -304,10 +472,15 @@ public class PushPhase(
             } catch (_: Exception) {
                 // Ambiguous/protocol failure: the request may have reached the server.
                 // Never collapse to success or definitive rejection; preserve patch ids.
+                reporter.record(
+                    SyncDiagnosticStage.PUSH,
+                    SyncDiagnosticOutcome.UNKNOWN,
+                    reasonCode = SyncDiagnosticReasons.TRANSPORT_FAILURE,
+                )
                 return patchIds.map {
                     PushOutcome.DeliveryUnknown(
                         it,
-                        "transport-failure",
+                        SyncDiagnosticReasons.TRANSPORT_FAILURE,
                     )
                 }
             }
@@ -317,10 +490,15 @@ public class PushPhase(
         if (received != sent) {
             val reasonCode =
                 if (result.outcomes.any { it.patchId !in sent }) {
-                    "protocol-failure:unknown-patch-id"
+                    SyncDiagnosticReasons.PROTOCOL_FAILURE_UNKNOWN_ID
                 } else {
-                    "protocol-failure:missing-response"
+                    SyncDiagnosticReasons.PROTOCOL_FAILURE_MISSING
                 }
+            reporter.record(
+                SyncDiagnosticStage.PUSH,
+                SyncDiagnosticOutcome.UNKNOWN,
+                reasonCode = reasonCode,
+            )
             // An incomplete or unknown-id response is a protocol failure; no outcome
             // from it is trustworthy, so every sent patch remains delivery-unknown.
             return patchIds.map {

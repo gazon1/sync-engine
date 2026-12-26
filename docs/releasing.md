@@ -18,9 +18,11 @@ Exactly two modules are published as runtime artifacts:
 | `:sync-contract` | Public ports and types (transport, persistence, clock, outcomes, policy) | `sync-contract` (KMP metadata), `sync-contract-jvm` (jar), `sync-contract-android` (AAR) |
 | `:sync-engine` | Platform-independent orchestration and state machine | `sync-engine` (KMP metadata), `sync-engine-jvm` (jar), `sync-engine-android` (AAR) |
 
-`:sync-testkit`, `:examples` and `:docs` are **not** published. They are a test fixture, an
-example application and documentation respectively; publishing them as runtime artifacts would
-make consumers depend on modules that are not part of the library. The publication plugin
+`:examples` and `:docs` are **not** published. They are an example application and
+documentation respectively; publishing them as runtime artifacts would make consumers depend
+on modules that are not part of the library. There is no test-support artifact at all: the
+reusable fakes of the engine tests live in the commonTest source sets of the two production
+modules. The publication plugin
 `maven-publish` is applied in exactly two build files (`sync-contract/build.gradle.kts` and
 `sync-engine/build.gradle.kts`), and the release policy test asserts that no other module
 publishes anything.
@@ -255,6 +257,10 @@ no part in the release calculation either:
 * merge commits, which GitHub and the branch automation of this repository write;
 * the placeholder messages (a single `.` or `,`) that the branch automation wrote for the
   commits of the working branches.
+
+The length of the header is not limited: the `header-max-length` rule of the Conventional
+Commits preset is the only rule that is switched off, and every other rule of the preset - the
+type, the subject and the format of the message - stays in force.
 
 ### The pre-1.0 policy
 

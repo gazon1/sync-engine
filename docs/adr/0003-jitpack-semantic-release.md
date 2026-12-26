@@ -42,8 +42,8 @@ adapted, not redesigned. The relevant differences between the two repositories a
 4. **The version has one source.** `gradle.properties` carries the version; the release
    automation writes it, and the publication convention reads it. The user-facing coordinates in
    the README are written by the same plugin.
-5. **Only the two production artifacts are published.** `:sync-testkit`, `:examples` and `:docs`
-   stay unpublished.
+5. **Only the two production artifacts are published.** `:examples` and `:docs` stay
+   unpublished; there is no test-support artifact.
 6. **The publication is guarded.** The release runs only from a push to `main`, only after the
    required `CI gate` status check succeeded. The release commit and the release tag are pushed
    with a repository-scoped deploy key, the GitHub Release is created with `contents: write`. A
@@ -90,7 +90,7 @@ adapted, not redesigned. The relevant differences between the two repositories a
   and it would compete with JitPack.
 * **A manual version bump script.** Rejected: it would be a second version calculator, which is
   exactly the failure mode the release policy test forbids.
-* **Publishing all modules.** Rejected: `:sync-testkit`, `:examples` and `:docs` are not runtime
+* **Publishing all modules.** Rejected: `:examples` and `:docs` are not runtime
   artifacts of the library.
 * **Keeping the Maven group of the build as the consumer group.** Rejected: JitPack rewrites the
   group; documenting the build group would document coordinates that do not exist.

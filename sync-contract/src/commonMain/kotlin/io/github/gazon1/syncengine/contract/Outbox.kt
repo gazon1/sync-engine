@@ -10,9 +10,26 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 public data class SyncOutboxRecord(
+    /**
+     * The partition the record belongs to. It stays unchanged through claim,
+     * settlement, retry, dead-letter and release.
+     */
     val scope: SyncScope,
+    /**
+     * The outbound patch. Its `patchId` is the stable operation identity and
+     * must uniquely identify this record within a mixed push batch.
+     */
     val patch: SyncPatch,
+    /**
+     * The wall-clock time the record was enqueued at, in epoch milliseconds.
+     * It is a persisted timestamp, not a duration, and it never moves back.
+     */
     val createdAtEpochMillis: Long,
+    /**
+     * How many delivery attempts the record already used. The engine keeps
+     * the retry budget of the operation across retries; a claim does not
+     * reset it.
+     */
     val attempt: Int,
 ) {
     init {
@@ -36,12 +53,29 @@ public data class SyncOutboxRecord(
  */
 @Serializable
 public data class SyncShadowRecord(
+    /** The partition the shadow belongs to; it never changes. */
     val scope: SyncScope,
+    /** The stable document-type key of the shadowed document. */
     val documentType: String,
+    /** The stable document id of the shadowed document. */
     val documentId: String,
+    /**
+     * The version the server is known to hold, or null when the consumer has
+     * no confirmed version yet.
+     */
     val confirmedVersion: Long?,
+    /** The field state the server is known to hold. */
     val confirmedFields: Map<String, SyncValue>,
+    /**
+     * The patch id of the patch that is currently in flight, or null when no
+     * patch is in flight. It is the marker the settlement compares against.
+     */
     val inFlightPatchId: String?,
+    /**
+     * The pending field state the in-flight patch would produce, or null when
+     * no patch is in flight. It is promoted to the confirmed state when the
+     * patch is accepted.
+     */
     val inFlightFields: Map<String, SyncValue>? = null,
 ) {
     init {
@@ -91,15 +125,41 @@ public enum class DeadLetterKind {
  */
 @Serializable
 public data class SyncDeadLetterRecord(
+    /** The partition the dead letter belongs to. */
     val scope: SyncScope,
+    /**
+     * The stable identity of the dead-lettered operation: the patch id for
+     * outbound work, the event id for inbound work.
+     */
     val operationId: String,
+    /** The category of the dead letter, which decides whether it is returnable. */
     val kind: DeadLetterKind,
+    /** A stable, non-sensitive reason code of the failure. */
     val reasonCode: String,
+    /**
+     * The wall-clock time the record was shelved at, in epoch milliseconds.
+     */
     val createdAtEpochMillis: Long,
+    /** The document-type key of the affected document. */
     val documentType: String,
+    /** The document id of the affected document. */
     val documentId: String,
+    /**
+     * The number of failed deliveries that reached the shelf. It is the retry
+     * budget state for outbound work and the delivery count for an inbound
+     * event.
+     */
     val attempts: Int,
+    /**
+     * The unreadable inbound event, preserved losslessly when it is known.
+     * Outbound work is serialized by the adapter from its outbox row, so the
+     * value is null there.
+     */
     val payload: SyncValue? = null,
+    /**
+     * The adapter-defined event version or log position of an inbound event,
+     * and null for outbound work.
+     */
     val documentVersion: Long? = null,
 ) {
     init {

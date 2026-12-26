@@ -1,0 +1,23 @@
+{
+  "description": "The dependency boundary of the two production artifacts. The metadata check of the published artifacts and the isolated consumer build both read this file, so the list of forbidden dependencies cannot drift apart. The lists name what a consumer of the library must not see in any published variant: test support, a database, a UI toolkit, a dependency-injection container, a transport client and the modules of the application. The runtime dependencies the architecture allows - Kotlin, kotlinx.coroutines and kotlinx.serialization - are not listed here and stay allowed.",
+  "forbiddenGroups": [
+    "androidx.room",
+    "androidx.compose",
+    "io.insert-koin",
+    "org.koin",
+    "com.supabase",
+    "com.gazon1.sing",
+    "io.github.gazon1.singularity",
+    "io.github.gazon1.syncengine.testkit"
+  ],
+  "forbiddenArtifactNames": [
+    "sync-testkit",
+    "sync-room",
+    "sync-supabase",
+    "room-runtime",
+    "room-compiler",
+    "supabase-ktx",
+    "koin-core",
+    "koin-android"
+  ]
+}

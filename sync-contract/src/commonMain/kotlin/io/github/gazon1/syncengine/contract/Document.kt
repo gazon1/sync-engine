@@ -10,8 +10,14 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 public data class SyncDocument(
+    /** The stable document-type key; the consumer owns the mapping to its model. */
     val documentType: String,
+    /** The stable document id. */
     val documentId: String,
+    /**
+     * The fields of the document. A missing key means the field is absent; an
+     * explicit [SyncValue.Null] is a null value.
+     */
     val fields: Map<String, SyncValue>,
 ) {
     init {
@@ -24,8 +30,17 @@ public data class SyncDocument(
 /** Consumer-provided descriptor for a document type. */
 @Serializable
 public data class DocumentDescriptor(
+    /** The document-type key the descriptor describes. */
     val documentType: String,
+    /**
+     * The fields the consumer knows for this document type. An event that
+     * carries another field is not rejected because of it alone.
+     */
     val knownFields: Set<String>,
+    /**
+     * The fields the consumer may write. The engine uses this to decide which
+     * operations of an outbound patch are allowed.
+     */
     val writableFields: Set<String>,
 ) {
     init {
@@ -44,25 +59,40 @@ public data class DocumentDescriptor(
  */
 @Serializable
 public sealed interface SyncValue {
+    /**
+     * An explicit null value. A missing map key means the field is absent,
+     * which is a different thing: the two are never conflated.
+     */
     @Serializable
     @SerialName("null")
     public data object Null : SyncValue
 
+    /** A text value. [value] is never null; an absent field is a missing key. */
     @Serializable
     @SerialName("text")
     public data class Text(
+        /** The text itself. */
         val value: String,
     ) : SyncValue
 
+    /** A boolean value. */
     @Serializable
     @SerialName("boolean")
     public data class BooleanValue(
+        /** The boolean itself. */
         val value: Boolean,
     ) : SyncValue
 
+    /**
+     * A number carried as canonical decimal text. [raw] keeps the exact text
+     * the server sent: it is never parsed, normalized or round-tripped
+     * through a floating-point type, so a consumer that needs a numeric type
+     * converts it on its own terms.
+     */
     @Serializable
     @SerialName("number")
     public data class Number(
+        /** The exact decimal text of the number. */
         val raw: String,
     ) : SyncValue {
         init {
@@ -72,15 +102,25 @@ public sealed interface SyncValue {
         }
     }
 
+    /**
+     * An ordered list of values. The order is part of the value: an array is
+     * not a set.
+     */
     @Serializable
     @SerialName("array")
     public data class ArrayValue(
+        /** The values of the array, in order. */
         val values: List<SyncValue>,
     ) : SyncValue
 
+    /**
+     * A map of field names to values. A missing key means the field is
+     * absent; the values themselves may carry an explicit [SyncValue.Null].
+     */
     @Serializable
     @SerialName("object")
     public data class ObjectValue(
+        /** The fields of the object. */
         val fields: Map<String, SyncValue>,
     ) : SyncValue {
         init {
@@ -96,12 +136,21 @@ public sealed interface SyncValue {
  */
 @Serializable
 public sealed interface PatchOperation {
+    /**
+     * The field the operation applies to. The name is the stable protocol
+     * key; the consumer maps it to its own model.
+     */
     public val field: String
 
+    /**
+     * Sets the field to [value]. A [SyncValue.Null] sets an explicit null
+     * value; it is not the same as an unset field.
+     */
     @Serializable
     @SerialName("Set")
     public data class Set(
         override val field: String,
+        /** The value the field is set to. */
         val value: SyncValue,
     ) : PatchOperation {
         init {
@@ -109,6 +158,7 @@ public sealed interface PatchOperation {
         }
     }
 
+    /** Removes the field, so the field is absent afterwards. */
     @Serializable
     @SerialName("Unset")
     public data class Unset(
@@ -119,10 +169,16 @@ public sealed interface PatchOperation {
         }
     }
 
+    /**
+     * Appends [values] to the field, keeping the existing values. The
+     * consumer decides how the field is stored; the operation only states
+     * the intent.
+     */
     @Serializable
     @SerialName("Append")
     public data class Append(
         override val field: String,
+        /** The values that are appended to the field. */
         val values: List<SyncValue>,
     ) : PatchOperation {
         init {
@@ -130,10 +186,15 @@ public sealed interface PatchOperation {
         }
     }
 
+    /**
+     * Removes [values] from the field. The operation states the intent; the
+     * consumer decides what a missing value means.
+     */
     @Serializable
     @SerialName("Remove")
     public data class Remove(
         override val field: String,
+        /** The values that are removed from the field. */
         val values: List<SyncValue>,
     ) : PatchOperation {
         init {

@@ -600,6 +600,8 @@ class BuildWorkflowContractTest(unittest.TestCase):
             "jvm-build": "JVM build",
             "android-compile": "Android compilation",
             "static-checks": "Static checks",
+            "consumer": "Independent consumer",
+            "api-and-docs": "Public API and documentation",
             "release-policy": "Release automation policy",
             "ci-gate": "CI gate",
             "release": "Semantic release",
@@ -626,6 +628,8 @@ class BuildWorkflowContractTest(unittest.TestCase):
                 "jvm-build",
                 "android-compile",
                 "static-checks",
+                "consumer",
+                "api-and-docs",
                 "release-policy",
             },
             set(gate["needs"]),
@@ -688,6 +692,15 @@ class BuildWorkflowContractTest(unittest.TestCase):
             "unittest discover -s scripts/tests",
         ):
             self.assertIn(expected, runs)
+
+    def test_consumer_lane_resolves_the_published_artifacts_outside_the_root_project(self) -> None:
+        runs = commands(self.ci, "consumer")
+        self.assertIn("scripts/test-local-consumer.sh", runs)
+
+    def test_api_and_docs_lane_checks_the_baseline_and_builds_the_documentation(self) -> None:
+        runs = "\n".join(commands(self.ci, "api-and-docs"))
+        self.assertIn("checkKotlinAbi", runs)
+        self.assertIn(":docs:dokkaGeneratePublicationHtml", runs)
 
     def test_every_job_uses_jdk_21_and_gradle(self) -> None:
         for job_id, job in self.ci["jobs"].items():

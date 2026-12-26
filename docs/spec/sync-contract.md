@@ -287,6 +287,42 @@ Rules:
 
    Corrupt data is reported as `ApplyOutcome.Corrupt` by the applier and as a `HELD` pull by the engine; `Unsupported`, `RetryableFailure` and `ScopeGone` behave the same way. All four hold the cursor at the last safe checkpoint.
 
+12. The pull classifies every event and asks one exhaustive policy table what the cursor does with it and how the event is counted. The table has one row per classification, and the engine's `when` over the classifications is exhaustive, so an outcome without a policy is a compile error and not a silent default.
+
+    | classification | cursor | counted as |
+    |---|---|---|
+    | applied | advance | applied |
+    | superseded | advance | applied |
+    | safe skip | advance | dropped |
+    | transient failure | hold | dropped |
+    | unsupported | hold | not counted |
+    | corrupt | hold | not counted |
+    | scope gone | hold | not counted |
+
+    The classification carries the reason of the consumer's outcome, so the reason the pull reports is the reason the event produced. `PullResult.applied` counts the events whose change is in the local state (applied and superseded); `PullResult.dropped` counts the events that were not applied (safe skips and transient failures). The event that stopped the pull with an unsupported, corrupt or scope-gone outcome is counted as neither; a transient failure is counted as dropped although it holds the cursor, because the count follows the classification and not the cursor decision.
+
+13. The confirmed shadow state follows the server. After an event was applied or superseded, the pull confirms the confirmed state of that document through the storage port. The confirmation is a separate durable operation, guarded by the captured lease, and it writes the confirmed version and the confirmed fields only:
+    - a deleted event and an event without a document confirm nothing, so a deletion never creates a confirmed document shadow;
+    - a superseded event confirms too: its state is already in the local state, and the confirmation is exactly what a crash between the apply and the confirmation lost, so the redelivery of such an event completes the confirmation instead of passing the cursor over an unconfirmed shadow;
+    - a shadow that already holds a newer confirmed version is not overwritten, so an old pull cannot overwrite a newer confirmed state;
+    - the in-flight marker and the in-flight fields of the shadow survive the confirmation unchanged, so a confirmation neither clears nor promotes an unrelated in-flight operation;
+    - a confirmation that finds the scope gone ends the pull as `SCOPE_GONE` without a commit.
+
+    A safe skip confirms nothing: the consumer deliberately did not apply the event, so there is no local state of that event to confirm.
+
+    The confirmed state of an inbound document is written by this operation only. The applier writes the application state and does not write the confirmed state, so there is one source of truth.
+
+14. **Cursor commit granularity.** The pull commits the cursor of a page under the captured lease once every event of that page has a safe outcome, and the cycle continues with the next page. An unsafe event holds the cursor at the boundary of the last committed page: the safe events of the page that held were applied but not committed, and they replay idempotently on the next cycle. The cursor of a page therefore never advances beyond an event that was not safely applied or deliberately safe-skipped.
+
+    The source application carries one position per response and commits it once at the end of the cycle, at the position of the last event it applied. The two differ in the replay cost and in nothing else:
+
+    | situation | this library | the source application |
+    |---|---|---|
+    | crash between the apply and the commit | the pages already committed stay committed, and only the events of the page in flight replay | nothing of the cycle is committed, and every event of the cycle replays |
+    | an unsafe event in the middle of a page | the cursor holds at the boundary of the page, so the safe events before the unsafe event replay | the cursor holds immediately before the unsafe event, so the safe events before it do not replay |
+
+    Both hold the cursor before the unsafe event, both keep the apply and the commit separate, and both replay idempotently after a crash. This library cannot hold the cursor immediately before the unsafe event without a position per event in the contract, and the contract forbids that: the cursor is opaque, the engine never derives a cursor from the content of an event, and the position of an event belongs to the wire protocol of the consumer. The page is the granularity of the safe prefix here, and the decision is recorded in the architecture documentation with its consequences.
+
 `PullResult` status semantics: `COMMITTED` means all processed events were safe and the cycle completed (an empty terminal page may complete without a cursor write); `HELD` covers invalid pages/cursor progress, unsafe event outcomes, page-limit exhaustion and commit failure with a current lease; `FAILED` is reserved for fetch failure before any commit; `SCOPE_GONE` covers missing/stale lease or applier `ScopeGone`, with no allowed mutation or commit.
 
 ## 8. Required ports
@@ -323,6 +359,11 @@ public interface SyncStorage {
         lease: SyncScopeLease,
     )
     public suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
+    public suspend fun confirmPulledDocument(
+        scope: SyncScope,
+        confirmation: SyncShadowConfirmation,
+        lease: SyncScopeLease,
+    ): SyncShadowConfirmationOutcome
     public suspend fun shelve(
         scope: SyncScope,
         record: SyncDeadLetterRecord,
@@ -344,6 +385,19 @@ public interface SyncDiagnostics {
 }
 
 public data class SyncInFlightMarker(val value: String)
+
+public data class SyncShadowConfirmation(
+    val documentType: String,
+    val documentId: String,
+    val confirmedVersion: Long,
+    val confirmedFields: Map<String, SyncValue>,
+)
+
+public sealed interface SyncShadowConfirmationOutcome {
+    public data object Confirmed : SyncShadowConfirmationOutcome
+    public data object Superseded : SyncShadowConfirmationOutcome
+    public data object ScopeGone : SyncShadowConfirmationOutcome
+}
 \`\`\`
 
 The exact diagnostics declarations are:
@@ -407,9 +461,9 @@ public enum class SyncDiagnosticOutcome {
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.
 - Transport: app adapter uses authenticated session; no local owner ID authorization input; every push/pull request carries the captured scope incarnation lease and the adapter binds it to the matching authenticated session, rejecting stale leases; push receives the active push-cycle `scope` plus each patch's original record scope for routing (profile/account), and the adapter never serializes local owner/profile IDs as server authorization identity; per-patch outcomes and opaque cursor.
-- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release and dead-letter shelving. With `includeSameOwnerAccountScope`, `claimOutbox` returns active-profile then same-owner account-scope records under one limit while excluding other owners and non-account profiles; stale lease returns an empty list and claims nothing. Settlement consumes `expectedInFlightMarkers` (operation identity to the exact marker the shadow must carry) and `recordScopes` (operation identity to the original record scope), and release consumes `recordScopes`; each mutation targets its original partition; missing or non-admitted scope mappings are rejected before mutation, and stale lease is a no-op. `shelve` stores `record` under `record.scope` after validating the active cycle scope; stale shelving returns false without mutation. Release affects only claims acquired under that cycle lease so stale release cannot clear a new incarnation.
+- Storage: persistence adapter owns scoped outbox/shadow/dead-letter and atomically verifies the supplied incarnation lease in the same mutation boundary for claim, settlement, claim release, dead-letter shelving and the confirmation of a pulled document. With `includeSameOwnerAccountScope`, `claimOutbox` returns active-profile then same-owner account-scope records under one limit while excluding other owners and non-account profiles; stale lease returns an empty list and claims nothing. Settlement consumes `expectedInFlightMarkers` (operation identity to the exact marker the shadow must carry) and `recordScopes` (operation identity to the original record scope), and release consumes `recordScopes`; each mutation targets its original partition; missing or non-admitted scope mappings are rejected before mutation, and stale lease is a no-op. `shelve` stores `record` under `record.scope` after validating the active cycle scope; stale shelving returns false without mutation. Release affects only claims acquired under that cycle lease so stale release cannot clear a new incarnation. `confirmPulledDocument` writes the confirmed version and the confirmed fields of the pulled document, inserts a missing shadow, preserves the in-flight marker and the in-flight fields, refuses to overwrite a newer confirmed version (`Superseded`) and writes nothing when the lease is stale (`ScopeGone`). The adapter maps the document type to the scope its shadow lives in; that mapping belongs to the adapter and not to the engine.
 - CursorStore: persistence adapter captures cursor + incarnation lease and conditionally commits against the same live lease; that lease must remain live for the active profile and same-owner account scope included in a push cycle and become stale on deletion/recreation of either or account switch.
-- EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. It owns interpretation of event `kind`, `protocolVersion`, `profileId` and `payload`, returning `Unsupported` for newer protocol/unknown kinds, `Skipped` for an event outside the pulling profile's legacy rule, and `Corrupt` for an unreadable payload. There is no page-wide transaction.
+- EventApplier: app delegates one event to existing per-document handlers and atomically verifies the supplied lease against the active scope incarnation in the same transaction or atomic boundary as the event mutation; a stale lease returns `ScopeGone` without mutating state. It owns interpretation of event `kind`, `protocolVersion`, `profileId` and `payload`, returning `Unsupported` for newer protocol/unknown kinds, `Skipped` for an event outside the pulling profile's legacy rule, and `Corrupt` for an unreadable payload. It returns `Superseded` when the state of the event is already represented in the local state, which includes the redelivery of an event that was already applied: the local version is then at least the version of the event, equal versions included. `Skipped` and `Superseded` are different facts: a skipped event was deliberately not applied, a superseded event is already applied. There is no page-wide transaction.
 - HlcStore: persistence adapter durably loads/saves HLC; updates must not lose logical increments.
 - WallClock/MonotonicClock: consumer/platform provides distinct time sources.
 - Diagnostics: app receives typed non-sensitive stage/outcome events.
@@ -479,6 +533,11 @@ Engine commonTest, deterministic fakes/clocks and no sleeps:
 - three dead-letter categories remain distinct;
 - cancellation releases claims without losing work;
 - unsafe pull outcome holds cursor; safe outcomes permit commit;
+- every classification of a pulled event has exactly one cursor decision and one summary tally, the policy table is exhaustive over the classifications, and the reason of the consumer survives the classification;
+- the pull counts applied, superseded, skipped and transiently failed events as the policy table says, and the first unsafe event bounds the applicable prefix of the page: no event behind it is applied;
+- the fetch, the validation of a page and the pagination arithmetic answer on their own: a failed fetch is not a protocol violation, a cancellation propagates, and a page whose cursor does not advance is never asked for again;
+- an applied inbound document confirms the confirmed shadow state of the server, a deleted event and an event without a document confirm nothing, an old pull does not overwrite a newer confirmed version, the in-flight marker and the in-flight fields survive the confirmation unchanged, a stale lease ends the pull without a write, and the production composition cannot omit the confirmation;
+- a superseded event confirms the confirmed shadow state as well, so a crash between the apply and the confirmation is recovered by the redelivery of the event, and a safe skip still confirms nothing;
 - invalid pull page/cursor matrix returns HELD with stable reason without apply/commit/refetch; empty terminal page without progress completes without cursor write; empty page with advancing cursor commits; maxPages with hasMore holds committed prefix;
 - a scope with no stored cursor pulls with a null request cursor (the adapter's initial position) and is not an error;
 - commit failure after lease change returns SCOPE_GONE, ordinary failure with current lease returns HELD regardless of exception text, cursor unchanged;
