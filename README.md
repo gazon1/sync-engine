@@ -133,12 +133,12 @@ consumer resolves `sync-contract-android` and `sync-engine-android` (AARs). `:sy
 depends on `:sync-contract`, so only `:sync-engine` has to be declared explicitly.
 
 <!-- sync-engine:current-release:start -->
-The latest published release is **v0.3.0**.
+The latest published release is **v1.0.0**.
 
 ```kotlin
 dependencies {
-    implementation("com.github.gazon1.sync-engine:sync-contract:v0.3.0")
-    implementation("com.github.gazon1.sync-engine:sync-engine:v0.3.0")
+    implementation("com.github.gazon1.sync-engine:sync-contract:v1.0.0")
+    implementation("com.github.gazon1.sync-engine:sync-engine:v1.0.0")
 }
 ```
 <!-- sync-engine:current-release:end -->

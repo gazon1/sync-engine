@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 **The public API of Sync Engine is pre-stable.** Versions below `1.0.0` carry no compatibility guarantee: a released version is a distribution coordinate, not a promise of API stability.
 
+# [1.0.0](https://github.com/gazon1/sync-engine/compare/v0.3.0...v1.0.0) (2026-12-26)
+
+### Bug Fixes
+
+* **release:** do not limit the length of the commit header ([fee4986](https://github.com/gazon1/sync-engine/commit/fee4986952b101bb796991d369eacdfbf5bec741))
+* **sync-engine:** confirm the shadow for a superseded pull event ([b1556f5](https://github.com/gazon1/sync-engine/commit/b1556f5c86cc25b63a8fd0888729b024570d41c4))
+
+### Features
+
+* **sync-engine:** add the deterministic time and the stage-owned diagnostics seam ([47c0d12](https://github.com/gazon1/sync-engine/commit/47c0d1276090aa31e1c5ba0c47435b57bbc954f7))
+* **sync-engine:** explicit pull policy and confirmed shadow state ([#25](https://github.com/gazon1/sync-engine/issues/25), [#26](https://github.com/gazon1/sync-engine/issues/26)) ([515cd01](https://github.com/gazon1/sync-engine/commit/515cd01d11eb6da7f9fcf3456745e98c768405ad)), references [#34](https://github.com/gazon1/sync-engine/issues/34)
+
+### BREAKING CHANGES
+
+* **sync-engine:** SyncStorage gains the required method confirmPulledDocument,
+  so every consumer adapter has to implement the confirmation of a pulled
+  document. PullResult gains the field dropped, and the pull counts the skipped
+  and the transiently failed events with it.
+
 # [0.3.0](https://github.com/gazon1/sync-engine/compare/v0.2.0...v0.3.0) (2026-12-25)
 
 ### Bug Fixes
