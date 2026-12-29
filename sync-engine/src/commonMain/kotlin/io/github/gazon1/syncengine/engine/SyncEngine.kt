@@ -46,6 +46,15 @@ public sealed interface SyncCycleResult {
  * correlated. The id contains no owner, profile, document or credential
  * information; it is unique within this engine instance.
  *
+ * Concurrent calls to the same engine instance are supported: they coalesce into
+ * at most one follow-up cycle. The single-flight guarantee is local to this
+ * instance. It does not serialize two engine instances, two coordinators or two
+ * processes that write the same storage, and it does not fence a writer. A
+ * consumer must therefore route every trigger (foreground, background, manual)
+ * through one shared engine instance per persistence context, and every adapter
+ * must still validate the captured lease atomically with each protected
+ * mutation.
+ *
  * Diagnostics: [diagnostics] is optional. The observer is observational only:
  * an ordinary exception of the observer is isolated by the engine and can
  * neither change the result of a cycle nor mask a failure the cycle was already
@@ -90,8 +99,11 @@ public class SyncEngine(
         var cycleReason: String? = null
         var cycleDurationNanos: Long? = null
 
-        val ran =
-            coordinator.requestCycle(scope) {
+        val outcome =
+            coordinator.requestCycle(
+                scope = scope,
+                resolveCurrentScope = { scopeProvider.currentScope() },
+            ) {
                 val cycleId = nextCycleId()
                 val reporter = cycleReporter(cycleId)
                 val cycleStart = clock?.nowNanos()
@@ -167,14 +179,17 @@ public class SyncEngine(
                     )
                 }
             }
+        val ran = outcome == SyncCycleOutcome.RAN
         val completed = ran && executed
 
         if (!completed) {
+            val scopeChanged = outcome == SyncCycleOutcome.SCOPE_SUPERSEDED
             val reason =
-                if (scopeGone && !executed) {
-                    SyncDiagnosticReasons.NO_SCOPE
-                } else {
-                    SyncDiagnosticReasons.COALESCED
+                when {
+                    scopeGone && !executed -> SyncDiagnosticReasons.NO_SCOPE
+                    outcome == SyncCycleOutcome.SCOPE_GONE -> SyncDiagnosticReasons.NO_SCOPE
+                    scopeChanged -> SyncDiagnosticReasons.SCOPE_CHANGED
+                    else -> SyncDiagnosticReasons.COALESCED
                 }
             cycleReporter(null).record(
                 SyncDiagnosticStage.COORDINATION,
@@ -186,6 +201,7 @@ public class SyncEngine(
         return when {
             completed -> SyncCycleResult.Ran(pushSummary, pullResult, cycleDurationNanos)
             scopeGone && !executed -> SyncCycleResult.NoScope
+            outcome == SyncCycleOutcome.SCOPE_GONE -> SyncCycleResult.NoScope
             else -> SyncCycleResult.Coalesced
         }
     }
