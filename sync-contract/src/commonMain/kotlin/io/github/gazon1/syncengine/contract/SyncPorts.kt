@@ -45,6 +45,17 @@ public interface SyncTransport {
      * engine turns it into a delivery-unknown outcome per patch, so no patch
      * is silently reported as delivered.
      *
+     * The adapter sends [SyncPatch.patchId] unchanged: it never rewrites,
+     * regenerates or coalesces the identity of a patch, and a retry of the
+     * same operation carries the same id. The id is the deduplication identity
+     * of the operation for a server that deduplicates, and the server's
+     * authenticated identity - never [SyncScope.ownerId] or
+     * [SyncScope.profileId] - is the other half of that key. A server that
+     * replays the original result of a duplicate request answers for the
+     * original patch id, and the adapter reports it as the outcome of that
+     * patch. The library provides this retry identity; exactly-once server
+     * application is the server's obligation and is never claimed here.
+     *
      * Cancellation propagates to the caller.
      */
     public suspend fun push(

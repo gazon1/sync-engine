@@ -17,7 +17,9 @@ public data class SyncOutboxRecord(
     val scope: SyncScope,
     /**
      * The outbound patch. Its `patchId` is the stable operation identity and
-     * must uniquely identify this record within a mixed push batch.
+     * must uniquely identify this record within a mixed push batch. A retry
+     * of the same operation keeps that id; it is the identity a deduplicating
+     * server keys on, and its stability is not an exactly-once guarantee.
      */
     val patch: SyncPatch,
     /**

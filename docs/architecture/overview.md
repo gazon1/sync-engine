@@ -17,6 +17,8 @@ Fetch -> Validate -> Apply -> Commit
 
 Apply and cursor commit are separate operations. There is no page-wide transaction spanning arbitrary event handlers and cursor persistence. A crash after apply but before commit causes replay; event application must be idempotent. Both apply and commit validate the same captured scope-incarnation lease using value-based lease equality, never exception text or reference identity.
 
+The push side separates two guarantees as well. The library owns the retry identity (`SyncPatch.patchId` survives every retry of the same logical operation) and the guarded local settlement (an outcome settles only against the exact in-flight marker and the original record scope). It does not own, and never claims, exactly-once server application: a stable client-side patch id is a precondition for server-side deduplication, and the server commits its deduplication result atomically with the business mutation.
+
 ## Production modules
 
 ### :sync-contract

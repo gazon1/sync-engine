@@ -9,6 +9,12 @@ public data class SyncPatch(
      * The stable identity of the operation. It survives every retry and
      * identifies the operation in the outbox, in the push batch and in the
      * settlement.
+     *
+     * It is the identity a deduplicating server keys on, together with the
+     * server's own authenticated identity. It is not an exactly-once
+     * guarantee: a stable client-side id is a precondition for server-side
+     * deduplication, and the server owns the atomic deduplication of the
+     * business mutation.
      */
     val patchId: String,
     /** The stable document-type key of the patched document. */

@@ -20,6 +20,11 @@ public sealed interface PushOutcome {
      * The stable identity of the operation this outcome belongs to. The
      * engine keeps it across retries: a retry of the same operation carries
      * the same patch id, and a batch result may not repeat it.
+     *
+     * The id is the deduplication identity of the operation for a server that
+     * deduplicates, and the library uses it to key the settlement. Its
+     * stability does not make the delivery exactly-once: the server owns that
+     * guarantee.
      */
     public val patchId: String
 
@@ -113,9 +118,11 @@ public sealed interface PushOutcome {
 
     /**
      * The request may have reached the server, but the response was lost. The
-     * outcome is ambiguous and is deliberately distinct from a rejection: the
-     * operation keeps its identity, so a later attempt cannot settle it as if
-     * it had never been delivered.
+     * outcome is ambiguous and is deliberately distinct from a rejection. The
+     * delivery and the application status of the patch are unknown; a timeout
+     * after the request was sent is not evidence of rejection. The operation
+     * keeps its identity, so a later attempt cannot settle it as if it had
+     * never been delivered.
      *
      * [reasonCode] is a stable, non-sensitive code of the transport's choice.
      */

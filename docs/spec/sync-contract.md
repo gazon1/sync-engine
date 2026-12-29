@@ -3,6 +3,7 @@
 - Status: Implemented foundation; public API not frozen
 - Issue: https://github.com/gazon1/sync-engine/issues/3
 - API edge-case closure: https://github.com/gazon1/sync-engine/issues/15 (this revision)
+- Delivery and idempotency clarification: https://github.com/gazon1/sync-engine/issues/47 (parent epic https://github.com/gazon1/sync-engine/issues/45)
 - Source baseline: https://github.com/gazon1/sing/tree/1a8914b5bdeb5adb428a70e70c1113abdea68743
 - Governing decisions: SingularityApp #3747 and docs/decisions/2026-12-18-the-sync-core-is-two-modules.md
 - Parent extraction epic: https://github.com/gazon1/sing/issues/3744
@@ -14,6 +15,11 @@ found while implementing #4/#5. It adds the named settlement marker type, the ex
 pull page/cursor matrix, the request-cursor nullability rule, the validation-ownership
 split and the diagnostics-observer isolation rule. It does not change the push/pull
 algorithm, the wire format, the storage format or the module layout.
+
+Revision note (issue #47): this revision adds section 6.1, which separates the client-side
+retry identity from the server-side end-to-end idempotency and states the server proof
+obligations. It does not change the push/pull algorithm, the public API, the patch id
+format, the retry policy, the wire format, the storage format or the module layout.
 
 ## 1. Modules and dependencies
 
@@ -227,6 +233,42 @@ Settlement marker identity:
 - Compare-before-settlement identifies the target shadow by `(recordScopes[patchId] scope, documentType, documentId)` of the matching outbox record, then requires both outbox record and shadow to exist and `shadow.inFlightPatchId == expectedInFlightMarkers[patchId].value` exactly. A missing outbox record, missing shadow, missing marker entry, null marker or unequal marker is not a match.
 - On mismatch the outcome is skipped without changing shadow, outbox, attempt, retry or dead-letter state; other outcomes in the same batch still settle independently.
 - Because the marker is the patch id and the shadow is keyed by document identity, an older response for a superseded patch cannot confirm or clear a newer in-flight patch: the newer patch changed the shadow's marker, so the older response's marker no longer matches.
+
+### 6.1 Push delivery, retry identity and server deduplication obligations
+
+Two different things are easy to conflate, and this subsection keeps them apart:
+
+- the **retry identity** the client owns: `SyncPatch.patchId` is the stable identity of one logical operation, and the engine keeps it across every retry;
+- the **end-to-end idempotency** the server owns: whether the business mutation behind that operation was applied exactly once.
+
+The library guarantees the first. It cannot guarantee the second from the client side and makes no such claim. A stable client-side patch id alone does **not** establish exactly-once semantics: it is a precondition for server-side deduplication, not a substitute for it. A server that applies the business mutation and crashes before it records the deduplication state applies the same patch twice on the retry, whatever the client did.
+
+Normative statements:
+
+1. **Patch identity is stable across retries.** A retry of the same logical operation reuses the same `SyncPatch.patchId`. The client never mints a new identity for an operation whose delivery status is unknown, the engine never changes the id of a claimed record, and the settlement keys the operation by that id.
+2. **`DeliveryUnknown` means unknown, not rejected.** The delivery and the application status of the patch are unknown. A timeout after the request was sent is not evidence of rejection and is not evidence of success. The engine treats such an outcome as neither, and preserves the identity, the original scope and the retry budget for the next attempt.
+3. **What the library provides.** Retry identity and guarded local settlement: an outcome settles only against the exact in-flight marker and the original record scope, and a stale or superseded response can neither confirm nor clear a newer in-flight patch. What the library does not provide is exactly-once delivery, and it claims none.
+4. **The server deduplication key.** A compatible server deduplicates by the authenticated server identity (the tenant/owner as the server knows it) plus the patch identity of the request. The key never uses a client-supplied local scope as authorization: `SyncScope.ownerId` and `SyncScope.profileId` are local partition metadata, never authorization identity and never a server-side deduplication identity.
+5. **The deduplication result is atomic with the business mutation.** The server persists the deduplication record and the result of the operation in the same atomic commit as the business mutation. A server that applies the mutation and crashes before recording the deduplication state can apply the same patch again on the retry.
+6. **A replay returns the original result.** A replay of the same patch identity with the same payload returns the original result and does not reapply the mutation, so the client observes the original outcome for that patch id.
+7. **Identity reuse with a different payload is a deterministic protocol error.** The server deterministically rejects a request that reuses a patch identity with a different payload, instead of applying it as a new operation.
+8. **Retention covers the retry horizon.** The server retains the deduplication state for at least the maximum supported client retry and recovery horizon, so that a client recovering after that horizon still cannot cause a second application.
+9. **The library adds no server behavior.** There is no server schema, RPC, ingress, wire format, persistence schema, idempotency store or dedupe table in this repository, and this clarification adds no public API, no patch id format and no retry algorithm.
+
+Who owns each obligation, and where it is verified:
+
+| obligation | owner | evidence |
+|---|---|---|
+| the retry keeps the patch id, the original scope and the budget | library (engine) | `PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`, `PushPhaseTest.mixedScopeDeliveryUnknownRetainsOriginalScopesForSafeRetry`, `PushPhaseTest.deliveryUnknownFromTransportExceptionPreservesIdAndIsNotSuccessOrRejection` |
+| an ambiguous delivery is neither success nor rejection | library (contract) | `PushOutcomeTest.ambiguousDeliveryIsNotSuccessRetryableOrTerminalRejection` |
+| the outcome settles only against the exact in-flight marker | library (engine) plus the consumer storage adapter | `PushPhaseTest.settlementMarkerMapIsKeyedByOperationIdentityAndCarriesTheClaimedPatchId`, `PushPhaseTest.staleInFlightResponseCannotConfirmNewerShadow` |
+| the server deduplicates by authenticated identity plus patch identity | server | consumer/server integration test, not an engine test |
+| the deduplication record commits atomically with the business mutation | server | consumer/server integration test, not an engine test |
+| a replay of the same identity and payload returns the original result without reapplying | server | consumer/server integration test, not an engine test |
+| a different payload under the same patch identity is rejected deterministically | server | consumer/server integration test, not an engine test |
+| the deduplication state is retained for the client retry/recovery horizon | server | consumer/server integration test, not an engine test |
+
+The client library cannot prove the server rows: the engine tests prove the client half only. A consumer that needs the end-to-end exactly-once property verifies the server obligations in the integration test suite of its own repository.
 
 ## 7. Pull apply and cursor checkpoint
 
