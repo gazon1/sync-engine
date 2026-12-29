@@ -29,16 +29,19 @@ These are design constraints, not optional preferences. Any change affecting one
 17. Ordered work stops at retry only when later work explicitly depends on it. No blanket stop-on-first-retry.
 18. Cancellation is not successful commit and must not lose claimed work.
 19. Old-incarnation work cannot mutate a recreated scope; outbox claim/release, dead-letter shelving and push settlement validate the captured lease atomically at storage for the active profile and included same-owner account scope, event application validates it atomically in the consumer event-applier transaction, and fetch and cursor commit reject stale leases. Lease comparison is value-based for the same immutable incarnation token. Stale release cannot clear claims of a new incarnation.
+20. Concurrent triggers on the same engine instance are supported and coalesce into at most one follow-up cycle. The single-flight guarantee is instance-local: it does not serialize two engine instances, two coordinators or two processes that write the same storage. A consumer routes every trigger through one shared engine instance per persistence context.
+21. The pending trigger of the active scope must not be lost by a late registration of an outdated scope. The active scope is resolved and the request is registered atomically, so the registration order is the resolution order. A request whose captured scope is not the active scope anymore is dropped without evicting the pending work of the active scope and without running a cycle of a scope that is gone.
+22. The scope incarnation lease expresses the incarnation and the liveness of a scope only. It is not a writer-ownership or fencing token, and it does not decide which writer may mutate the storage. Every protected mutation still validates the captured lease atomically at the mutation boundary. Multi-writer or multi-process access to the same storage needs a separate storage-level mechanism that this library does not provide.
 
 ## Recovery and observability
 
-20. Restart/recovery is deterministic and tested at phase boundaries.
-21. Retry-budget exhaustion, terminal rejection and unreadable inbound remain distinct.
-22. Diagnostics expose outcomes/provenance without credentials, owner/profile identifiers, document ids, payloads or sensitive personal data; correlation ids are opaque and scope-safe. Ordinary observer `Exception` is isolated and cannot change results or mask failures; fatal `Error` propagates.
-23. Wall clock is for persisted timestamps/HLC; monotonic clock is for elapsed duration/deadlines.
+23. Restart/recovery is deterministic and tested at phase boundaries.
+24. Retry-budget exhaustion, terminal rejection and unreadable inbound remain distinct.
+25. Diagnostics expose outcomes/provenance without credentials, owner/profile identifiers, document ids, payloads or sensitive personal data; correlation ids are opaque and scope-safe. Ordinary observer `Exception` is isolated and cannot change results or mask failures; fatal `Error` propagates.
+26. Wall clock is for persisted timestamps/HLC; monotonic clock is for elapsed duration/deadlines.
 
 ## Compatibility
 
-24. Extraction is behavior-preserving. Protocol formats, persisted state, migration behavior and lifecycle semantics do not change merely to make the API cleaner.
-25. JSON and Protobuf paths satisfy the same behavioral scenarios when both are used.
-26. `SyncValue.Number.raw` preserves exact text and is validated by the canonical decimal grammar without floating-point or precision-losing conversion.
+27. Extraction is behavior-preserving. Protocol formats, persisted state, migration behavior and lifecycle semantics do not change merely to make the API cleaner.
+28. JSON and Protobuf paths satisfy the same behavioral scenarios when both are used.
+29. `SyncValue.Number.raw` preserves exact text and is validated by the canonical decimal grammar without floating-point or precision-losing conversion.

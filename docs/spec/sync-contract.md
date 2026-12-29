@@ -479,6 +479,11 @@ Port ownership:
 - A push request carries the active push-cycle scope plus each patch with its originating `SyncScope`; the transport adapter routes that scope and request context without substituting the active profile for the record and without treating a local owner id as server authorization.
 - Mixed-scope partial outcomes mutate only their record's shadow/outbox/dead-letter partition; accepted account-scope patches update the account-scope shadow, and dead letters are filed under the original record scope.
 - Single active cycle per scope/coordinator; concurrent triggers coalesce and never start overlapping mutation cycles.
+- The single-flight guarantee is instance-local. Concurrent calls to the same `SyncEngine` instance are supported and coalesce into at most one follow-up cycle. It does not serialize two engine instances, two coordinators or two processes that write the same storage.
+- A consumer routes every trigger (foreground, background, manual) through one shared engine instance per persistence context. Independent engine instances over the same storage are not a supported configuration and are not guaranteed to be safe.
+- The pending trigger of the active scope must not be lost by a late registration of an outdated scope. The engine resolves the active scope and registers the request atomically, so the registration order is the resolution order; a request whose captured scope is not the active scope anymore is dropped without evicting the pending work of the active scope and without running a cycle of a scope that is gone.
+- `SyncScopeLease` expresses the incarnation and the liveness of a scope only. It is not a writer-ownership or fencing token: it does not decide which writer may mutate the storage. The consumer adapter validates the captured lease atomically with every protected mutation (outbox claim, settlement and release, dead-letter shelving, cursor commit and event application), and that validation remains required.
+- Multi-process or multi-writer access to the same storage is outside this contract. It needs a separate storage-level mechanism that the library does not provide and does not claim.
 - Every push outcome settles independently; partial success is valid.
 - Do NOT add blanket stop-on-first-retry. Sing currently continues later independent batches after retryable outcomes. Stop only when explicit dependency/order says later work depends on failed work. V1 adds no generic dependency graph.
 - RetryableFailure and DeliveryUnknown preserve operation identity and retry budget.
@@ -546,6 +551,7 @@ Engine commonTest, deterministic fakes/clocks and no sleeps:
 - diagnostics observer ordinary Exception is isolated and fatal Error propagates;
 - wall-clock jumps do not affect monotonic timeout; persisted timestamps use wall clock;
 - single-flight triggers coalesce and cycles never overlap.
+- a late registration of an outdated scope does not drop the pending trigger of the active scope, and a request whose scope disappeared before the registration runs no cycle.
 
 Sing retains real Room/SQL transaction tests, PostgreSQL/Supabase integration, profile lifecycle tests, and JSON/Protobuf scenario parity. Do not replace these with fakes or weaken assertions.
 

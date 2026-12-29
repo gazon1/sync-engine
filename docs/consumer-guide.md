@@ -180,7 +180,8 @@ when (val result = engine.requestSync()) {
 ```
 
 The engine coalesces concurrent triggers: one cycle runs at a time, and the triggers that
-arrive during it collapse into at most one follow-up cycle.
+arrive during it collapse into at most one follow-up cycle. The coalescing is a property of
+one engine instance; see [the concurrency model](#the-concurrency-model-of-one-engine).
 
 ### 4. Observe the results
 
@@ -195,6 +196,46 @@ class LocalDiagnostics : SyncDiagnostics {
     }
 }
 ```
+
+## The concurrency model of one engine
+
+The coalescing above is a property of one engine instance. Route every trigger of a
+persistence context - foreground, background and manual - through the same engine
+instance, so the triggers can coalesce with each other:
+
+```kotlin
+// One engine per persistence context, shared by every trigger.
+class SyncManager(
+    private val engine: SyncEngine,       // the single shared instance
+    private val scopeProvider: SyncScopeProvider,
+) {
+    suspend fun onForegrounded() = engine.requestSync()
+
+    suspend fun onBackgrounded() = engine.requestSync()
+
+    suspend fun onManualPull() = engine.requestSync()
+}
+```
+
+What the library guarantees, and what it does not:
+
+- Concurrent calls to the **same** engine instance are supported. They coalesce into at
+  most one follow-up cycle and never start overlapping mutation cycles.
+- **Independent** engine instances over the same storage are not a supported
+  configuration. Two engines do not know about each other, so they can start
+  overlapping cycles against the same rows. The library does not serialize them and
+  does not detect them.
+- The `SyncScopeLease` of a scope expresses the incarnation and the liveness of that
+  scope. It is **not** a writer-ownership or fencing token: it does not decide which
+  writer may write. Every adapter must still validate the captured lease atomically
+  with each protected mutation - outbox claim, settlement and release, dead-letter
+  shelving, cursor commit and event application.
+- Multi-process or multi-writer access to the same storage is out of scope. It needs a
+  separate storage-level mechanism, for example a database-level lock; this library
+  provides none and claims none.
+
+So: one engine per persistence context, and lease validation in the adapter. The engine
+coalesces the triggers of that instance; the storage protects the rows.
 
 ## The ports in detail
 
@@ -219,6 +260,10 @@ The rules for the consumer:
 - Every mutation that the engine asks for is guarded by the lease: the storage verifies it
   atomically with the mutation, and the cursor store verifies it before it advances the
   cursor. A stale lease must be rejected **without** any state change.
+- The lease expresses the incarnation and the liveness of the scope. It is **not** a
+  writer-ownership or fencing token: it does not decide which writer may write. The
+  atomic validation of the lease stays required, and it is what protects the rows
+  against a stale incarnation.
 - A lease must not be derivable from, or reversible into, a scope identity.
 
 ### The storage port
@@ -412,6 +457,7 @@ Every guarantee links to the test that proves it.
 | A retry preserves the operation identity, the original scope and the retry budget. | [`PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PushPhaseTest.mixedScopeDeliveryUnknownRetainsOriginalScopesForSafeRetry`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
 | The same document id in different scopes never collides. | [`PushPhaseTest.sameDocumentIdInDifferentScopesIsIsolated`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`ScopeLeaseTest.recordsWithSameDocumentIdInDifferentScopesAreNotEqual`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/ScopeLeaseTest.kt) |
 | Two concurrent triggers never run overlapping cycles, and two concurrent pushes never send the same record twice. | [`CoordinatorAndEngineTest.concurrentTriggersCoalesceAndCyclesNeverOverlap`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/CoordinatorAndEngineTest.kt), [`PushCycleBoundaryTest.twoConcurrentPushesNeverSendTheSameRecordTwice`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
+| The pending trigger of the active scope is not lost when an outdated scope registers late. | [`ScopeCaptureOrderTest.outOfOrderScopeCaptureDoesNotDropTheTriggerOfTheActiveScope`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
 | A record enqueued while a push is in flight belongs to the next cycle. | [`PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
 | The diagnostics of a cycle can never change its outcome. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
 
@@ -436,6 +482,10 @@ Every guarantee links to the test that proves it.
 - The page limit of a cycle is a bound, not a guarantee: a feed that is always busy is
   pulled again in the next cycle from the committed cursor
   ([`PullPaginationTest.aCycleThatReachesThePageLimitIsNeverReportedAsCommitted`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPaginationTest.kt)).
+- The single-flight guarantee is instance-local. Two engine instances over the same
+  storage, and two processes over the same storage, are not serialized by the library
+  and are not a supported configuration; see
+  [the concurrency model](#the-concurrency-model-of-one-engine).
 
 ## Testing a consumer
 
