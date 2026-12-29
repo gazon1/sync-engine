@@ -167,6 +167,7 @@ public class PullPhase(
     internal suspend fun captureCheckpoint(scope: SyncScope): CursorCheckpoint? =
         cursorStore.capture(scope)
 
+    @Suppress("LongMethod", "NestedBlockDepth")
     internal suspend fun run(
         scope: SyncScope,
         checkpoint: CursorCheckpoint,
@@ -181,23 +182,53 @@ public class PullPhase(
         var pages = 0
         var hasCommittedPage = false
         val cycleStart = monotonicClock?.nowNanos()
+        var terminalOutcome = SyncDiagnosticOutcome.FAILED
+        var terminalReason: String? = SyncDiagnosticReasons.PULL_FAILURE
 
         reporter.record(SyncDiagnosticStage.PULL, SyncDiagnosticOutcome.STARTED)
         try {
             while (pages < maxPages) {
                 if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                    terminalReason = SyncDiagnosticReasons.SCOPE_GONE
                     return scopeGone(reporter, received, applied, dropped, pages)
                 }
                 pages++
 
-                when (val fetched = pageFetcher.fetch(cursor, lease)) {
+                val fetchStart = monotonicClock?.nowNanos()
+                val fetched =
+                    try {
+                        pageFetcher.fetch(cursor, lease)
+                    } catch (cancellation: CancellationException) {
+                        reporter.record(
+                            SyncDiagnosticStage.FETCH,
+                            SyncDiagnosticOutcome.CANCELLED,
+                            reasonCode = SyncDiagnosticReasons.CANCELLED,
+                            durationNanos = reporter.elapsedSince(fetchStart),
+                        )
+                        throw cancellation
+                    }
+                when (fetched) {
                     is PullFetchResult.Failed -> {
+                        reporter.record(
+                            SyncDiagnosticStage.FETCH,
+                            SyncDiagnosticOutcome.FAILED,
+                            reasonCode = SyncDiagnosticReasons.PULL_FAILURE,
+                            durationNanos = reporter.elapsedSince(fetchStart),
+                        )
                         // Only the captured lease decides whether the scope is
                         // gone: the exception text of the transport says
                         // nothing about the life of the scope.
                         if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                            terminalReason = SyncDiagnosticReasons.SCOPE_GONE
                             return scopeGone(reporter, received, applied, dropped, pages)
                         }
+                        terminalOutcome =
+                            if (hasCommittedPage) {
+                                SyncDiagnosticOutcome.HELD
+                            } else {
+                                SyncDiagnosticOutcome.FAILED
+                            }
+                        terminalReason = SyncDiagnosticReasons.PULL_FAILURE
                         return PullResult(
                             if (hasCommittedPage) PullStatus.HELD else PullStatus.FAILED,
                             received,
@@ -210,18 +241,28 @@ public class PullPhase(
 
                     is PullFetchResult.Page -> {
                         val page = fetched.page
+                        reporter.record(
+                            SyncDiagnosticStage.FETCH,
+                            SyncDiagnosticOutcome.SUCCEEDED,
+                            durationNanos = reporter.elapsedSince(fetchStart),
+                        )
                         if (!cursorStore.isLeaseCurrent(scope, lease)) {
+                            terminalReason = SyncDiagnosticReasons.SCOPE_GONE
                             return scopeGone(reporter, received, applied, dropped, pages)
                         }
                         received += page.events.size
 
+                        val validateStart = monotonicClock?.nowNanos()
                         val validation = PullPageValidator.validate(page, cursor)
                         if (validation.violation != null) {
                             reporter.record(
-                                SyncDiagnosticStage.COMMIT,
-                                SyncDiagnosticOutcome.HELD,
+                                SyncDiagnosticStage.VALIDATE,
+                                SyncDiagnosticOutcome.FAILED,
                                 reasonCode = validation.violation,
+                                durationNanos = reporter.elapsedSince(validateStart),
                             )
+                            terminalOutcome = SyncDiagnosticOutcome.HELD
+                            terminalReason = validation.violation
                             return PullResult(
                                 PullStatus.HELD,
                                 received,
@@ -231,21 +272,38 @@ public class PullPhase(
                                 validation.violation,
                             )
                         }
+                        reporter.record(
+                            SyncDiagnosticStage.VALIDATE,
+                            SyncDiagnosticOutcome.SUCCEEDED,
+                            durationNanos = reporter.elapsedSince(validateStart),
+                        )
 
                         val outcome = applyPage(scope, lease, validation.readable, reporter)
                         applied += outcome.applied
                         dropped += outcome.dropped
                         if (outcome.stop != null) {
-                            return unsafeOutcome(
-                                scope,
-                                lease,
-                                outcome.stop,
-                                reporter,
-                                received,
-                                applied,
-                                dropped,
-                                pages,
-                            )
+                            terminalOutcome =
+                                if (outcome.stop.classification is PullClassification.ScopeGone) {
+                                    SyncDiagnosticOutcome.FAILED
+                                } else {
+                                    SyncDiagnosticOutcome.HELD
+                                }
+                            terminalReason = diagnosticReasonOf(outcome.stop.classification)
+                            val unsafeResult =
+                                unsafeOutcome(
+                                    scope,
+                                    lease,
+                                    outcome.stop,
+                                    reporter,
+                                    received,
+                                    applied,
+                                    dropped,
+                                    pages,
+                                )
+                            if (unsafeResult.status == PullStatus.SCOPE_GONE) {
+                                terminalReason = SyncDiagnosticReasons.SCOPE_GONE
+                            }
+                            return unsafeResult
                         }
 
                         val nextCursor = page.nextCursor
@@ -253,6 +311,18 @@ public class PullPhase(
                             val committed = commitCursor(checkpoint, nextCursor!!, reporter)
                             if (!committed) {
                                 val stale = !cursorStore.isLeaseCurrent(scope, lease)
+                                terminalOutcome =
+                                    if (stale) {
+                                        SyncDiagnosticOutcome.FAILED
+                                    } else {
+                                        SyncDiagnosticOutcome.HELD
+                                    }
+                                terminalReason =
+                                    if (stale) {
+                                        SyncDiagnosticReasons.SCOPE_GONE
+                                    } else {
+                                        SyncDiagnosticReasons.COMMIT_FAILURE
+                                    }
                                 return PullResult(
                                     if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                                     received,
@@ -268,11 +338,8 @@ public class PullPhase(
 
                         if (!page.hasMore) break
                         if (pages == maxPages) {
-                            reporter.record(
-                                SyncDiagnosticStage.COMMIT,
-                                SyncDiagnosticOutcome.HELD,
-                                reasonCode = SyncDiagnosticReasons.PAGE_LIMIT_REACHED,
-                            )
+                            terminalOutcome = SyncDiagnosticOutcome.HELD
+                            terminalReason = SyncDiagnosticReasons.PAGE_LIMIT_REACHED
                             return PullResult(
                                 PullStatus.HELD,
                                 received,
@@ -285,20 +352,21 @@ public class PullPhase(
                     }
                 }
             }
+            terminalOutcome = SyncDiagnosticOutcome.SUCCEEDED
+            terminalReason = null
         } catch (cancellation: CancellationException) {
+            terminalOutcome = SyncDiagnosticOutcome.CANCELLED
+            terminalReason = SyncDiagnosticReasons.CANCELLED
+            throw cancellation
+        } finally {
             reporter.record(
                 SyncDiagnosticStage.PULL,
-                SyncDiagnosticOutcome.CANCELLED,
-                reasonCode = SyncDiagnosticReasons.CANCELLED,
+                terminalOutcome,
+                reasonCode = terminalReason,
+                durationNanos = reporter.elapsedSince(cycleStart),
             )
-            throw cancellation
         }
 
-        reporter.record(
-            SyncDiagnosticStage.PULL,
-            SyncDiagnosticOutcome.SUCCEEDED,
-            durationNanos = reporter.elapsedSince(cycleStart),
-        )
         return PullResult(PullStatus.COMMITTED, received, applied, dropped, pages)
     }
 
@@ -345,6 +413,7 @@ public class PullPhase(
      * the first event that could not be dealt with, so no event is applied
      * behind a hole.
      */
+    @Suppress("TooGenericExceptionCaught")
     private suspend fun applyPage(
         scope: SyncScope,
         lease: SyncScopeLease,
@@ -354,8 +423,29 @@ public class PullPhase(
         var applied = 0
         var dropped = 0
         for (event in events) {
-            val outcome = applier.apply(scope, lease, event)
-            val classification = classify(scope, lease, event, outcome)
+            val applyStart = monotonicClock?.nowNanos()
+            val classification =
+                try {
+                    classify(scope, lease, event, applier.apply(scope, lease, event))
+                } catch (throwable: Exception) {
+                    reporter.record(
+                        SyncDiagnosticStage.APPLY,
+                        if (throwable is CancellationException) {
+                            SyncDiagnosticOutcome.CANCELLED
+                        } else {
+                            SyncDiagnosticOutcome.FAILED
+                        },
+                        operationId = event.eventId,
+                        reasonCode =
+                            if (throwable is CancellationException) {
+                                SyncDiagnosticReasons.CANCELLED
+                            } else {
+                                SyncDiagnosticReasons.APPLY_FAILURE
+                            },
+                        durationNanos = reporter.elapsedSince(applyStart),
+                    )
+                    throw throwable
+                }
             val policy = PullCursorPolicyTable.forClassification(classification)
             when (policy.tally) {
                 PullEventTally.Applied -> applied++
@@ -367,6 +457,7 @@ public class PullPhase(
                 diagnosticOutcomeOf(classification),
                 operationId = event.eventId,
                 reasonCode = diagnosticReasonOf(classification),
+                durationNanos = reporter.elapsedSince(applyStart),
             )
             if (policy.cursor == PullCursorDecision.Hold) {
                 return PageOutcome(applied, dropped, UnsafeStop(event, classification))
@@ -515,6 +606,7 @@ public class PullPhase(
         reporter: SyncDiagnosticsReporter,
     ): Boolean {
         val start = monotonicClock?.nowNanos()
+        reporter.record(SyncDiagnosticStage.COMMIT, SyncDiagnosticOutcome.STARTED)
         return try {
             // Conditional commit against the same captured lease. Reusing the
             // original checkpoint means a scope deletion/recreation mid-cycle
@@ -527,6 +619,12 @@ public class PullPhase(
             )
             true
         } catch (cancellation: CancellationException) {
+            reporter.record(
+                SyncDiagnosticStage.COMMIT,
+                SyncDiagnosticOutcome.CANCELLED,
+                reasonCode = SyncDiagnosticReasons.CANCELLED,
+                durationNanos = reporter.elapsedSince(start),
+            )
             throw cancellation
         } catch (_: Exception) {
             // Commit did not land. Events are applied; the cursor is not advanced,

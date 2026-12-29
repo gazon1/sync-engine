@@ -432,9 +432,12 @@ public enum class SyncDiagnosticStage {
     COORDINATION,
     ENQUEUE,
     CLAIM,
+    TRANSPORT,
     PUSH,
     SETTLE,
     PULL,
+    FETCH,
+    VALIDATE,
     APPLY,
     COMMIT,
     SCOPE,
@@ -457,6 +460,25 @@ public enum class SyncDiagnosticOutcome {
 `SyncDiagnosticEvent` is an in-process, payload-free, non-serializable DTO. `cycleId` and `operationId` are optional opaque correlation ids traceable only within the in-process runtime; they must never encode or contain owner/profile ids, credentials, document ids, raw document payloads or personal data. `stage` and `outcome` use exactly the enums above; `durationNanos` is optional non-negative elapsed duration from a monotonic clock; `reasonCode` is optional stable non-blank diagnostic code. Never include credentials, raw document payloads or personal data.
 
 `SyncDiagnostics.record` is observational and must not block on I/O or recursively trigger sync work. An ordinary `Exception` thrown by a diagnostics observer is isolated: it must not change push, pull or cycle results, trigger recursive reporting, or mask transport, storage, settlement or cancellation failures. Fatal `Error`s (for example `AssertionError`) are not suppressed and propagate. This is the same rule the deterministic-time/diagnostics work (#11) uses for its stage-owned observers, and it is stated here so the contract is complete on its own: the engine calls the observer, catches `Exception` around the call and continues with the result it had already computed. Diagnostics therefore cannot decide the outcome of a cycle, only describe it.
+
+Stage ownership is exhaustive: `CYCLE` and `COORDINATION` are produced by `SyncEngine`; `CLAIM`, `TRANSPORT`, `PUSH` and `SETTLE` by `PushPhase`; `PULL`, `FETCH`, `VALIDATE`, `APPLY` and `COMMIT` by `PullPhase`; `SCOPE` by the phase that detects a lost lease. `ENQUEUE` is reserved for the consumer's atomic enqueue plus shadow-marker operation. `HLC` is reserved for the consumer's HLC producer/persistence boundary. The library does not currently produce `ENQUEUE` or `HLC` events. A started aggregate `PULL` or `PUSH` has exactly one terminal event. `CYCLE/SUCCEEDED` means the cycle body returned normally; `CYCLE/FAILED` means it left by an uncaught failure; `CYCLE/CANCELLED` means cancellation left the body. Held Pull results, retrying operations and persisted dead letters do not turn normal orchestration into a fully-synchronized claim.
+
+The engine-owned reason-code catalogue is closed. Codes are safe for exact consumer matching; no exception message, adapter reason, response body or identifier is copied into this catalogue.
+
+| Code(s) | Producer and meaning | Retryable | Cursor held | Owner |
+| --- | --- | --- | --- | --- |
+| `coalesced`, `no-scope`, `scope-changed`, `scope-gone`, `stale-lease`, `no-live-lease` | Coordination/scope lifecycle; request coalesced, no active scope, scope changed, or captured lease unavailable/stale | Yes, after lifecycle condition changes | No Pull commit on stale/gone scope | Engine |
+| `cancelled`, `cycle-failure` | Cycle/phase left by cancellation or uncaught failure | Yes, on a later request | Cancellation never commits | Engine or Push |
+| `no-pending-work` | Claim completed with an empty batch | No work to retry | No | Push |
+| `claim-failure` | Local outbox claim failed | Yes | No | Push |
+| `transport-failure`, `protocol-failure:missing-response`, `protocol-failure:unknown-patch-id`, `missing-response` | Push delivery is ambiguous or response is unusable/incomplete | Yes; delivery remains unknown | No | Push |
+| `accepted`, `conflict`, `terminal-rejection`, `retryable-failure`, `delivery-unknown` | Per-operation remote classification | Conflict is superseded; retryable/unknown retry within budget; rejection is terminal | No | Push |
+| `dead-letter:retry-budget-exhausted`, `dead-letter:terminal-outbound-rejection`, `dead-letter:unreadable-inbound` | Dead-letter classification; successful shelving is successful local settlement | No for this operation | Inbound unreadable holds Pull | Push or Pull |
+| `pull-failure`, `invalid-page:has-more-without-next-cursor`, `invalid-page:no-cursor-progress`, `invalid-page:events-without-next-cursor`, `page-limit-reached`, `commit-failure` | Fetch failed; page violated cursor structure; page bound exhausted; or actual cursor commit failed | Yes | Yes | Pull |
+| `settlement-failure`, `apply-failure` | Local persistence/application operation failed | Yes, subject to replay/adapter policy | Apply failure holds Pull; push settlement leaves work recoverable | Push or Pull |
+| `applied`, `skipped`, `superseded`, `corrupt`, `unsupported` | Engine classification of an inbound application outcome; adapter-private reason is not emitted | Corrupt/unsupported hold; safe classifications do not | Corrupt/unsupported hold | Pull |
+
+Observers run synchronously on the sync path. They must be fast and non-blocking, perform no I/O, and must not recursively invoke the same engine. Ordinary observer `Exception`s are isolated and are not counted or exposed; fatal `Error`s propagate.
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.

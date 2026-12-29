@@ -15,7 +15,10 @@ public sealed interface SyncCycleResult {
     /** The request was coalesced into an already-running cycle. */
     public data object Coalesced : SyncCycleResult
 
-    /** A cycle ran to completion (phases may have held or partially failed internally). */
+    /**
+     * Orchestration returned normally. This does not mean all operations were
+     * accepted or that Pull committed its cursor; inspect phase results.
+     */
     public data class Ran(
         /** The summary of the push phase, or null when the cycle had no push. */
         val push: PushSummary?,

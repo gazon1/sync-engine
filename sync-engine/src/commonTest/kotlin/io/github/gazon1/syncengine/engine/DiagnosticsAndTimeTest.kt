@@ -29,6 +29,75 @@ import kotlin.test.assertTrue
  * carries a credential, an owner identifier or a document payload.
  */
 class DiagnosticsAndTimeTest {
+    @Test
+    fun theEngineReasonCodeCatalogueIsExplicitAndClosed() {
+        assertEquals(
+            setOf(
+                "coalesced",
+                "no-scope",
+                "scope-changed",
+                "scope-gone",
+                "stale-lease",
+                "no-live-lease",
+                "cancelled",
+                "cycle-failure",
+                "no-pending-work",
+                "transport-failure",
+                "protocol-failure:missing-response",
+                "protocol-failure:unknown-patch-id",
+                "missing-response",
+                "accepted",
+                "conflict",
+                "terminal-rejection",
+                "retryable-failure",
+                "delivery-unknown",
+                "dead-letter:retry-budget-exhausted",
+                "dead-letter:terminal-outbound-rejection",
+                "dead-letter:unreadable-inbound",
+                "pull-failure",
+                "invalid-page:has-more-without-next-cursor",
+                "invalid-page:no-cursor-progress",
+                "invalid-page:events-without-next-cursor",
+                "page-limit-reached",
+                "commit-failure",
+                "settlement-failure",
+                "apply-failure",
+                "claim-failure",
+                "applied",
+                "skipped",
+                "superseded",
+                "corrupt",
+                "unsupported",
+            ),
+            SyncDiagnosticReasons.ALL,
+        )
+    }
+
+    @Test
+    fun normalCycleCompletionDoesNotTurnAPullHoldIntoReplicationSuccess() =
+        runTest {
+            val cycle = cycleWithWork()
+            cycle.transport.pullPages.clear()
+            cycle.transport.pullPages.add(PullPage(emptyList(), null, hasMore = true))
+
+            val result = engine(cycle).requestSync() as SyncCycleResult.Ran
+
+            assertEquals(PullStatus.HELD, result.pull?.status)
+            val cycleTerminal =
+                cycle.diagnostics.events.single {
+                    it.stage == SyncDiagnosticStage.CYCLE &&
+                        it.outcome != SyncDiagnosticOutcome.STARTED
+                }
+            assertEquals(SyncDiagnosticOutcome.SUCCEEDED, cycleTerminal.outcome)
+            val pullTerminal =
+                cycle.diagnostics.events.single {
+                    it.stage == SyncDiagnosticStage.PULL &&
+                        it.outcome != SyncDiagnosticOutcome.STARTED
+                }
+            assertEquals(SyncDiagnosticOutcome.HELD, pullTerminal.outcome)
+            assertEquals("invalid-page:has-more-without-next-cursor", pullTerminal.reasonCode)
+        }
+
     private val lease = TestLease("incarnation-1")
 
     private class Cycle(
@@ -184,7 +253,7 @@ class DiagnosticsAndTimeTest {
             val deadLetter =
                 events.single {
                     it.stage == SyncDiagnosticStage.SETTLE &&
-                        it.outcome == SyncDiagnosticOutcome.FAILED &&
+                        it.outcome == SyncDiagnosticOutcome.SUCCEEDED &&
                         it.operationId == "P2"
                 }
             assertEquals("dead-letter:terminal-outbound-rejection", deadLetter.reasonCode)
@@ -351,6 +420,31 @@ class DiagnosticsAndTimeTest {
                 if (duration != null) {
                     assertTrue(duration >= 0L, "the event $event carries a negative duration")
                 }
+            }
+            for (stage in listOf(
+                SyncDiagnosticStage.CLAIM,
+                SyncDiagnosticStage.FETCH,
+                SyncDiagnosticStage.VALIDATE,
+                SyncDiagnosticStage.APPLY,
+                SyncDiagnosticStage.COMMIT,
+            )) {
+                assertTrue(
+                    cycle.diagnostics.events.any {
+                        it.stage == stage &&
+                            it.durationNanos != null
+                    },
+                    "no monotonic duration was reported for $stage",
+                )
+            }
+            for (stage in listOf(SyncDiagnosticStage.PUSH, SyncDiagnosticStage.PULL)) {
+                assertEquals(
+                    1,
+                    cycle.diagnostics.events.count {
+                        it.stage == stage && it.operationId == null &&
+                            it.outcome != SyncDiagnosticOutcome.STARTED
+                    },
+                    "aggregate $stage must have exactly one terminal event",
+                )
             }
         }
 

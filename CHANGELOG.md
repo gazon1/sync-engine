@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 **The public API of Sync Engine is pre-stable.** Versions below `1.0.0` carry no compatibility guarantee: a released version is a distribution coordinate, not a promise of API stability.
 
+## Unreleased
+
+### Changed
+
+* **sync diagnostics:** add `TRANSPORT`, `FETCH` and `VALIDATE` stages and report terminal Pull outcomes and monotonic Push/Pull stage durations. Successful dead-letter shelving is now reported as successful local settlement.
+
+### Breaking Changes
+
+* **sync-contract:** `SyncDiagnosticStage` adds `TRANSPORT`, `FETCH` and `VALIDATE`; exhaustive `when` expressions in consumers must handle the new values.
+
 # [1.0.0](https://github.com/gazon1/sync-engine/compare/v0.3.0...v1.0.0) (2026-12-26)
 
 ### Bug Fixes

@@ -55,15 +55,24 @@ public data class SyncDiagnosticEvent(
     }
 }
 
-/** Pipeline stages the engine can emit diagnostics for. */
+/**
+ * Pipeline stages the engine can emit diagnostics for. Producers are fixed:
+ * CYCLE/COORDINATION belong to SyncEngine; CLAIM, TRANSPORT, PUSH, SETTLE and aggregate
+ * Push lifecycle belong to PushPhase; PULL, FETCH, VALIDATE, APPLY and COMMIT
+ * belong to PullPhase. ENQUEUE and HLC belong to consumer-owned enqueue/HLC
+ * producers; SCOPE is emitted by the phase that detects lease loss.
+ */
 public enum class SyncDiagnosticStage {
     CYCLE,
     COORDINATION,
     ENQUEUE,
     CLAIM,
+    TRANSPORT,
     PUSH,
     SETTLE,
     PULL,
+    FETCH,
+    VALIDATE,
     APPLY,
     COMMIT,
     SCOPE,

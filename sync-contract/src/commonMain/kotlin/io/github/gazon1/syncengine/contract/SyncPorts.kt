@@ -305,11 +305,10 @@ public interface SyncEventApplier {
 }
 
 /**
- * Receives typed, non-sensitive diagnostics without blocking on I/O.
- * `record` is observational: ordinary [Exception]s thrown by an observer are
- * isolated by the engine and cannot change sync results or mask transport,
- * storage, settlement or cancellation failures; fatal [Error]s are not
- * suppressed. Observer calls must not recursively trigger sync work.
+ * Synchronous observer for payload-free diagnostics. Implementations must be
+ * fast and non-blocking, perform no I/O on the sync path, and must not
+ * recursively invoke the same engine. Ordinary observer [Exception]s are
+ * isolated and are not counted; fatal [Error]s propagate.
  */
 public interface SyncDiagnostics {
     /**

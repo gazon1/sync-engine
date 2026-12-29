@@ -392,10 +392,26 @@ The observer is observational only:
 - A fatal error (for example an `AssertionError`) propagates immediately.
 - The observer must not trigger sync work recursively.
 
+The observer runs synchronously on the sync path, so it must be fast and non-blocking, do
+no I/O and not recursively invoke the same engine. Ordinary observer exceptions are
+isolated and are not counted or exposed; fatal errors propagate.
+
 The events never contain an owner id, a profile id, a document id, a payload, a credential
 or any other personal data. The correlation ids are opaque and scope-safe. The reason codes
 of the engine are a stable vocabulary; the reason code of an adapter stays with the adapter
-and never enters an event.
+and never enters an event. `CYCLE/SUCCEEDED` means orchestration returned normally; it does
+not mean Pull committed its cursor or every outbound operation was accepted. Use the
+terminal `PULL` and per-operation `PUSH`/`SETTLE` events for replication outcomes.
+
+`SyncEngine` owns `CYCLE` and `COORDINATION`; `PushPhase` owns `CLAIM`, `TRANSPORT`, `PUSH` and
+`SETTLE`; `PullPhase` owns `PULL`, `FETCH`, `VALIDATE`, `APPLY` and `COMMIT`; the phase
+detecting lease loss owns `SCOPE`. `ENQUEUE` belongs to the consumer's atomic enqueue and
+marker operation, and `HLC` to its HLC boundary; this library does not currently emit
+either. Fetch and validation failures are not commit failures. Every started aggregate
+Pull and Push emits one terminal event. Durations use only the injected `MonotonicClock`
+and are captured before the observer runs; without that clock, duration is null. The full
+engine reason-code catalogue, with producer, retryability, cursor-hold effect and owner,
+is in the [sync contract specification](spec/sync-contract.md#diagnostics-and-redaction).
 
 ## Guarantees
 
