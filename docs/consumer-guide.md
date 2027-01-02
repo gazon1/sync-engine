@@ -230,7 +230,8 @@ What the library guarantees, and what it does not:
   dropped without touching the pending work of the newer request. A request that finds
   no active scope is part of that order too - it runs no cycle, it drops the pending
   work of the older requests, and an older request cannot restore the work that was
-  found to be gone.
+  found to be gone. That invalidation also survives a failing cycle: the work that the
+  running cycle had already taken is not restored afterwards.
 - **Independent** engine instances over the same storage are not a supported
   configuration. Two engines do not know about each other, so they can start
   overlapping cycles against the same rows. The library does not serialize them and

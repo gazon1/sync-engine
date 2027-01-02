@@ -715,6 +715,124 @@ class ScopeCaptureOrderTest {
         }
 
     @Test
+    fun aFailedCycleDoesNotRestoreATriggerThatAMissingScopeInvalidated() =
+        runTest {
+            supervisorScope {
+                val coordinator = SyncCoordinator()
+                val firstGate = CompletableDeferred<Unit>()
+                val secondGate = CompletableDeferred<Unit>()
+                val failure = IllegalStateException("boom")
+                var runs = 0
+
+                // The first request runs a cycle and holds the runner.
+                val first =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { testScope },
+                        ) {
+                            runs++
+                            if (runs == 1) {
+                                firstGate.await()
+                            } else {
+                                // The follow-up cycle of the same scope fails.
+                                secondGate.await()
+                                throw failure
+                            }
+                        }
+                    }
+                runCurrent()
+                assertEquals(1, runs, "the first cycle must be running")
+
+                // Two requests of the same scope register and wait for the
+                // runner.
+                val second =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { testScope },
+                        ) {
+                            runs++
+                        }
+                    }
+                val third =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { testScope },
+                        ) {
+                            runs++
+                        }
+                    }
+                runCurrent()
+                assertEquals(1, runs, "the pending requests must wait for the runner")
+
+                // The running cycle completes. Its runner claims the two
+                // pending requests and runs the follow-up cycle of the same
+                // scope.
+                firstGate.complete(Unit)
+                runCurrent()
+                assertEquals(
+                    2,
+                    runs,
+                    "the follow-up cycle of the same scope must run",
+                )
+
+                // A newer request observes that no scope is active anymore. It
+                // invalidates the pending work of the older requests.
+                val newer =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { null },
+                        ) {
+                            runs++
+                        }
+                    }
+                runCurrent()
+                assertEquals(
+                    SyncCycleOutcome.SCOPE_GONE,
+                    newer.await(),
+                    "the newer request must report the missing scope",
+                )
+
+                // The running cycle fails. The tickets it claimed must not be
+                // restored: they are the work the newer request invalidated.
+                secondGate.complete(Unit)
+                runCurrent()
+
+                val thrown = assertFailsWith<IllegalStateException> { first.await() }
+                assertEquals(
+                    failure.message,
+                    thrown.message,
+                    "the original failure must propagate",
+                )
+                assertEquals(
+                    SyncCycleOutcome.COALESCED,
+                    second.await(),
+                    "the invalidated trigger must not run a cycle",
+                )
+                assertEquals(
+                    SyncCycleOutcome.COALESCED,
+                    third.await(),
+                    "the invalidated trigger must not run a cycle",
+                )
+                assertEquals(
+                    2,
+                    runs,
+                    "no cycle of the invalidated scope must run after the failure",
+                )
+
+                // The coordinator stays usable: a request with an active
+                // scope registers and runs its cycle.
+                val afterwards =
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                    }
+                assertEquals(SyncCycleOutcome.RAN, afterwards)
+                assertEquals(3, runs, "the coordinator stays usable after the failure")
+            }
+        }
+
+    @Test
     fun theCancellationOfAWaitingCallerKeepsTheTicketOfAnotherCaller() =
         runTest {
             val coordinator = SyncCoordinator()

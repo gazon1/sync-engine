@@ -27,8 +27,11 @@ import kotlinx.coroutines.withContext
  * after a newer request was processed is outdated. An outdated request is
  * dropped without touching the pending work. A request that observed that no
  * scope is active anymore is the freshest one: it drops the pending work of the
- * older requests and runs no cycle. Both advance the order of the processed
- * requests, so that an older request cannot restore work that is gone.
+ * older requests and runs no cycle. The invalidation survives the failure of a
+ * running cycle: the tickets that the runner claimed belong to the invalidated
+ * work and are not restored. Both the outdated request and the request without
+ * a scope advance the order of the processed requests, so that an older
+ * request cannot restore work that is gone.
  *
  * The single-flight guarantee is local to one coordinator instance. It does not
  * serialize two coordinators, two engine instances or two processes that write the
@@ -38,6 +41,13 @@ import kotlinx.coroutines.withContext
 public class SyncCoordinator {
     private class Ticket(
         val key: Any,
+        /**
+         * The sequence number of the request that owns this ticket.
+         *
+         * The tickets of the requests without a scope carry [UNSCOPED_SEQUENCE],
+         * so that they are never invalidated by a scoped request.
+         */
+        val sequence: Long,
     ) {
         var cancelled: Boolean = false
     }
@@ -68,6 +78,17 @@ public class SyncCoordinator {
     private var resolvedSequence: Long = -1L
 
     /**
+     * The sequence number of the newest request that invalidated the pending
+     * scoped work because it observed that no scope is active anymore.
+     *
+     * The boundary survives the failure of a running cycle: the tickets that
+     * the runner claimed are restored only if they are not older than this
+     * boundary. A claimed ticket is not part of [pendingTickets] anymore, so
+     * the invalidation cannot reach it by clearing the pending work.
+     */
+    private var invalidatedSequence: Long = -1L
+
+    /**
      * Runs [cycle] as the single active cycle, or conflates this trigger into an
      * already-running cycle.
      *
@@ -75,7 +96,7 @@ public class SyncCoordinator {
      * `false` when it was coalesced into a cycle another caller was already running.
      */
     public suspend fun requestCycle(cycle: suspend () -> Unit): Boolean {
-        val ticket = Ticket(DEFAULT_KEY)
+        val ticket = Ticket(DEFAULT_KEY, UNSCOPED_SEQUENCE)
         stateMutex.withLock {
             addPending(ticket, DEFAULT_KEY)
         }
@@ -98,7 +119,9 @@ public class SyncCoordinator {
      * pending work and without running a cycle. A request that observes that no
      * scope is active anymore advances the order of the processed requests,
      * drops the pending work of the older requests and runs no cycle. It does
-     * not cancel a cycle that is already running.
+     * not cancel a cycle that is already running, and the invalidation also
+     * covers the tickets that the running cycle claimed: the failure of that
+     * cycle does not restore them.
      *
      * An exception or a cancellation of the resolution leaves the coordinator
      * unchanged: it propagates to the caller, no ticket is left behind and the
@@ -130,6 +153,11 @@ public class SyncCoordinator {
                     SyncCycleOutcome.COALESCED
                 } else {
                     resolvedSequence = sequence
+                    // The boundary of the invalidation is remembered, so that
+                    // the failure of the running cycle cannot restore the
+                    // tickets it claimed: they belong to the work this
+                    // request invalidated.
+                    invalidatedSequence = sequence
                     pendingTickets.clear()
                     pendingKey = null
                     SyncCycleOutcome.SCOPE_GONE
@@ -137,7 +165,7 @@ public class SyncCoordinator {
             }
         }
 
-        val ticket = Ticket(scope)
+        val ticket = Ticket(scope, sequence)
         val dropped =
             stateMutex.withLock {
                 if (sequence < resolvedSequence) {
@@ -235,7 +263,14 @@ public class SyncCoordinator {
         owner: Ticket,
     ) {
         stateMutex.withLock {
-            val remaining = claimed.filter { it !== owner && !it.cancelled }
+            // The check and the restore are one atomic operation: a ticket
+            // that a newer request invalidated while the cycle was running
+            // must not come back, and a ticket of a request that is still
+            // current must not be lost.
+            val remaining =
+                claimed.filter {
+                    it !== owner && !it.cancelled && it.sequence >= invalidatedSequence
+                }
             if (remaining.isEmpty()) return@withLock
             if (pendingKey != null && pendingKey != key) return@withLock
             pendingKey = key
@@ -249,5 +284,8 @@ public class SyncCoordinator {
 
     private companion object {
         val DEFAULT_KEY: Any = Any()
+
+        /** The sequence number of the tickets that no scoped request owns. */
+        const val UNSCOPED_SEQUENCE: Long = Long.MAX_VALUE
     }
 }
