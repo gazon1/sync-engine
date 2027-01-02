@@ -1016,4 +1016,62 @@ class ScopeCaptureOrderTest {
                 "the waiting caller joined the cycle of the running caller",
             )
         }
+
+    @Test
+    fun aCancelledWaitingCallerLeavesNoTriggerForTheRunnerHandoff() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val gate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            val active =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                        gate.await()
+                    }
+                }
+            runCurrent()
+            assertEquals(1, runs)
+
+            // The caller waits for the runner and is cancelled while it waits.
+            val cancelled =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+            cancelled.cancel()
+            cancelled.join()
+
+            // The running cycle completes and hands the runner over. The
+            // trigger of the cancelled caller must not survive the handoff.
+            gate.complete(Unit)
+            runCurrent()
+
+            assertEquals(SyncCycleOutcome.RAN, active.await())
+            assertEquals(
+                1,
+                runs,
+                "the cancelled caller must leave no trigger behind",
+            )
+
+            // The coordinator stays usable after the cancellation.
+            val next =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+            assertEquals(SyncCycleOutcome.RAN, next.await())
+            assertEquals(2, runs)
+        }
 }

@@ -226,13 +226,11 @@ What the library guarantees, and what it does not:
   it, and an exception of the provider propagates to the caller unchanged.
 - The requests of one engine instance are ordered by the moment they enter the
   coordinator, not by the moment their scope resolution finishes. A request that
-  arrives later wins: a request that resolves after a newer request was processed is
-  dropped without touching the pending work of the newer request. A request that finds
-  no active scope is part of that order too - it runs no cycle, it drops the pending
-  scoped work of the older requests, and an older request cannot restore the work that
-  was found to be gone. That invalidation also survives a failing cycle: the work that
-  the running cycle had already taken is not restored afterwards. The scope-less
-  request cycle of the coordinator is not part of that order and survives it.
+  arrives later wins: an outdated request is dropped without touching the pending work
+  of the newer request, and a request that finds no active scope runs no cycle and
+  drops the pending scoped work of the older requests. That invalidation also survives
+  a failing cycle. The scope-less request cycle of the coordinator is not part of that
+  order and survives it.
 - **Independent** engine instances over the same storage are not a supported
   configuration. Two engines do not know about each other, so they can start
   overlapping cycles against the same rows. The library does not serialize them and
@@ -473,6 +471,7 @@ Every guarantee links to the test that proves it.
 | An outdated request does not evict the pending work of a newer request. | [`ScopeCaptureOrderTest.aLateScopeResolutionDoesNotEvictThePendingWorkOfANewerRequest`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
 | A suspending scope resolution blocks neither the running cycle nor the requests that follow it. | [`ScopeCaptureOrderTest.aSuspendedScopeResolutionDoesNotBlockTheCompletionOfTheRunningCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
 | A cancelled scope resolution leaves no pending trigger behind. | [`ScopeCaptureOrderTest.aCancelledScopeResolutionLeavesNoTicketAndKeepsTheCoordinatorUsable`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
+| A cycle without a live lease runs neither the push nor the pull phase and reports the missing lease. | [`SyncEngineTest.aCycleWithoutALiveLeaseRunsNoPhaseAndReportsTheMissingLease`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/CoordinatorAndEngineTest.kt) |
 | A record enqueued while a push is in flight belongs to the next cycle. | [`PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
 | The diagnostics of a cycle can never change its outcome. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
 

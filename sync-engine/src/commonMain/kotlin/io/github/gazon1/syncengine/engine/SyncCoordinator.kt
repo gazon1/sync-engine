@@ -41,8 +41,14 @@ import kotlinx.coroutines.withContext
  * the incarnation lease.
  */
 public class SyncCoordinator {
+    /**
+     * A registered trigger of a cycle.
+     *
+     * The ticket carries the sequence number of the request that owns it and the
+     * flag that marks a ticket whose owner is gone: such a ticket must not be
+     * restored after the failure of a cycle.
+     */
     private class Ticket(
-        val key: Any,
         /**
          * The sequence number of the request that owns this ticket.
          *
@@ -51,12 +57,20 @@ public class SyncCoordinator {
          */
         val sequence: Long,
     ) {
+        /** True when the owner of the ticket is gone and the ticket must not be restored. */
         var cancelled: Boolean = false
     }
 
+    /** Protects the pending work and the order of the requests. */
     private val stateMutex = Mutex()
+
+    /** Ensures that one cycle of this coordinator runs at a time. */
     private val runnerMutex = Mutex()
+
+    /** The pending triggers. They all belong to the group of [pendingKey]. */
     private val pendingTickets = mutableListOf<Ticket>()
+
+    /** The key of the pending group; null when no trigger is pending. */
     private var pendingKey: Any? = null
 
     /**
@@ -98,7 +112,7 @@ public class SyncCoordinator {
      * `false` when it was coalesced into a cycle another caller was already running.
      */
     public suspend fun requestCycle(cycle: suspend () -> Unit): Boolean {
-        val ticket = Ticket(DEFAULT_KEY, UNSCOPED_SEQUENCE)
+        val ticket = Ticket(UNSCOPED_SEQUENCE)
         stateMutex.withLock {
             addPending(ticket, DEFAULT_KEY)
         }
@@ -161,37 +175,29 @@ public class SyncCoordinator {
                     // tickets it claimed: they belong to the work this
                     // request invalidated.
                     invalidatedSequence = sequence
-                    // Only the pending scoped work of the older requests is
-                    // invalidated. The tickets of the requests without a
-                    // scope carry no sequence of their own, so they are not
-                    // part of the invalidated work and they survive it.
-                    pendingTickets.removeAll { it.sequence < invalidatedSequence }
-                    // The key of the pending work follows the tickets that are
-                    // left: the pending group is either the group of the
-                    // unscoped requests or the group of a scoped request.
-                    pendingKey = pendingTickets.firstOrNull()?.key
+                    invalidatePendingWork()
                     SyncCycleOutcome.SCOPE_GONE
                 }
             }
         }
 
-        val ticket = Ticket(scope, sequence)
-        val dropped =
+        val ticket = Ticket(sequence)
+        val registered =
             stateMutex.withLock {
                 if (sequence < resolvedSequence) {
                     // A newer request resolved the scope already, so this request
                     // is outdated. It is dropped without touching the pending
                     // work: it must not evict the pending work of the newer
                     // request.
-                    SyncCycleOutcome.COALESCED
+                    false
                 } else {
                     resolvedSequence = sequence
                     addPending(ticket, scope)
-                    null
+                    true
                 }
             }
-        if (dropped != null) {
-            return dropped
+        if (!registered) {
+            return SyncCycleOutcome.COALESCED
         }
 
         return runPending(key = scope, owner = ticket) { cycle(scope) }
@@ -202,93 +208,129 @@ public class SyncCoordinator {
      *
      * The runner lock keeps the cycles of the coordinator from overlapping, and
      * the state lock protects the pending work. The cycle itself runs without
-     * any lock of the coordinator.
+     * any lock of the coordinator. The lock is released by [withLock] itself, so
+     * that neither an exception nor a cancellation can leave it held.
      */
     private suspend fun runPending(
         key: Any,
         owner: Ticket,
         cycle: suspend () -> Unit,
     ): SyncCycleOutcome {
-        var acquired = false
         var ran = false
         try {
-            runnerMutex.lock()
-            acquired = true
-            while (true) {
-                val claimed =
-                    stateMutex.withLock {
-                        if (pendingKey == key && pendingTickets.isNotEmpty()) {
-                            val tickets = pendingTickets.toList()
-                            pendingTickets.clear()
-                            pendingKey = null
-                            tickets
-                        } else {
-                            runnerMutex.unlock()
-                            acquired = false
-                            null
+            runnerMutex.withLock {
+                while (true) {
+                    val claimed = stateMutex.withLock { claimPending(key) } ?: break
+                    ran = true
+                    try {
+                        cycle()
+                    } catch (expectedFailure: Throwable) {
+                        // The pending work of the failed cycle is restored, so
+                        // that a still valid trigger is not lost. The restore
+                        // must not mask the failure of the cycle, so it runs in
+                        // a non-cancellable context.
+                        withContext(NonCancellable) {
+                            stateMutex.withLock { restorePending(key, claimed, owner) }
                         }
-                    } ?: break
-                ran = true
-                try {
-                    cycle()
-                } catch (expectedFailure: Throwable) {
-                    withContext(NonCancellable) {
-                        requeue(key, claimed, owner)
+                        throw expectedFailure
                     }
-                    throw expectedFailure
                 }
             }
-            return if (ran) SyncCycleOutcome.RAN else SyncCycleOutcome.COALESCED
         } finally {
+            // The trigger of this caller is dropped in any case: the caller is
+            // gone and its trigger must not survive it.
             withContext(NonCancellable) {
-                stateMutex.withLock {
-                    if (acquired) {
-                        runnerMutex.unlock()
-                    }
-                    owner.cancelled = true
-                    pendingTickets.remove(owner)
-                    if (pendingTickets.isEmpty()) {
-                        pendingKey = null
-                    }
-                }
+                stateMutex.withLock { releaseOwner(owner) }
             }
         }
+        return if (ran) SyncCycleOutcome.RAN else SyncCycleOutcome.COALESCED
     }
 
-    /** Adds [ticket] to the pending work. The caller holds the state mutex. */
+    /** Adds [ticket] to the pending group of [key]. The caller holds the state mutex. */
     private fun addPending(
         ticket: Ticket,
         key: Any,
     ) {
         if (pendingKey != key) {
+            // The pending work of another scope is outdated: only the freshest
+            // trigger waits for the runner.
             pendingTickets.clear()
         }
         pendingKey = key
         pendingTickets += ticket
     }
 
-    private suspend fun requeue(
+    /**
+     * Claims the pending group of [key] and returns its tickets, or null when
+     * there is no pending work for [key]. The caller holds the state mutex.
+     */
+    private fun claimPending(key: Any): List<Ticket>? {
+        if (pendingKey != key || pendingTickets.isEmpty()) {
+            return null
+        }
+        val claimed = pendingTickets.toList()
+        pendingTickets.clear()
+        pendingKey = null
+        return claimed
+    }
+
+    /**
+     * Drops the pending scoped work that the invalidation boundary reached. The
+     * caller holds the state mutex.
+     */
+    private fun invalidatePendingWork() {
+        // The tickets of the requests without a scope carry no sequence number
+        // of their own, so the boundary of the invalidation does not reach
+        // them: the unscoped triggers survive the invalidation of the scoped
+        // work. The pending group holds one key only, so the key of the group
+        // stays the key of the tickets that are left.
+        pendingTickets.removeAll { it.sequence < invalidatedSequence }
+        if (pendingTickets.isEmpty()) {
+            pendingKey = null
+        }
+    }
+
+    /**
+     * Restores the tickets of a failed cycle. The caller holds the state mutex.
+     *
+     * The check and the restore are one atomic operation: a ticket that a newer
+     * request invalidated while the cycle was running must not come back, and a
+     * ticket of a request that is still current must not be lost.
+     */
+    private fun restorePending(
         key: Any,
         claimed: List<Ticket>,
         owner: Ticket,
     ) {
-        stateMutex.withLock {
-            // The check and the restore are one atomic operation: a ticket
-            // that a newer request invalidated while the cycle was running
-            // must not come back, and a ticket of a request that is still
-            // current must not be lost.
-            val remaining =
-                claimed.filter {
-                    it !== owner && !it.cancelled && it.sequence >= invalidatedSequence
-                }
-            if (remaining.isEmpty()) return@withLock
-            if (pendingKey != null && pendingKey != key) return@withLock
-            pendingKey = key
-            for (ticket in remaining) {
-                if (ticket !in pendingTickets) {
-                    pendingTickets += ticket
-                }
+        val restorable =
+            claimed.filter {
+                it !== owner && !it.cancelled && it.sequence >= invalidatedSequence
             }
+        if (restorable.isEmpty()) {
+            return
+        }
+        if (pendingKey != null && pendingKey != key) {
+            // The pending work belongs to another scope: the restored trigger
+            // would restore an outdated scope.
+            return
+        }
+        pendingKey = key
+        for (ticket in restorable) {
+            if (ticket !in pendingTickets) {
+                pendingTickets += ticket
+            }
+        }
+    }
+
+    /**
+     * Drops the trigger of a caller that is gone. The caller holds the state
+     * mutex.
+     */
+    private fun releaseOwner(owner: Ticket) {
+        owner.cancelled = true
+        pendingTickets.remove(owner)
+        if (pendingTickets.isEmpty()) {
+            pendingKey = null
         }
     }
 

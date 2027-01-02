@@ -20,6 +20,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SyncCoordinatorTest {
@@ -269,6 +270,45 @@ class SyncEngineTest {
             assertEquals(SyncCycleResult.NoScope, result)
             assertTrue(transport.pushCalls.isEmpty())
             assertEquals(0, store.captureCount)
+        }
+
+    @Test
+    fun aCycleWithoutALiveLeaseRunsNoPhaseAndReportsTheMissingLease() =
+        runTest {
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1"))
+            storage.seedShadow(shadowRecord(inFlightPatchId = "P1"))
+
+            val transport = InMemoryTransport()
+            // Without a live lease the cursor store cannot capture a
+            // checkpoint, so the cycle must run neither the push nor the pull
+            // phase and must report the missing lease.
+            val store = InMemoryCursorStore(liveLease = null)
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val diagnostics = RecordingDiagnostics()
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val result = engine.requestSync()
+
+            assertTrue(result is SyncCycleResult.Ran)
+            val ran = result as SyncCycleResult.Ran
+            assertNull(ran.push, "the cycle must not push without a live lease")
+            assertEquals(PullStatus.SCOPE_GONE, ran.pull?.status)
+            assertEquals(SyncDiagnosticReasons.NO_LIVE_LEASE, ran.pull?.reasonCode)
+            assertTrue(transport.pushCalls.isEmpty(), "the cycle must not push")
+            assertTrue(transport.pullCalls.isEmpty(), "the cycle must not pull")
+            assertTrue("P1" in storage.outbox, "the record must stay in the outbox")
+
+            val cycleEnd =
+                diagnostics.events.last { event -> event.stage == SyncDiagnosticStage.CYCLE }
+            assertEquals(SyncDiagnosticOutcome.FAILED, cycleEnd.outcome)
+            assertEquals(SyncDiagnosticReasons.NO_LIVE_LEASE, cycleEnd.reasonCode)
         }
 
     @Test
