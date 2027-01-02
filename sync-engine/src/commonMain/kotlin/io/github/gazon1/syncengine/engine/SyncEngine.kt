@@ -55,6 +55,11 @@ public sealed interface SyncCycleResult {
  * must still validate the captured lease atomically with each protected
  * mutation.
  *
+ * The scope provider is called outside the internal locks of the coordinator. A
+ * suspending or slow provider stops neither the running cycle nor the requests
+ * that follow it, and an exception of the provider propagates to the caller
+ * unchanged instead of being reported as a missing scope.
+ *
  * Diagnostics: [diagnostics] is optional. The observer is observational only:
  * an ordinary exception of the observer is isolated by the engine and can
  * neither change the result of a cycle nor mask a failure the cycle was already
