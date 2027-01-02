@@ -412,6 +412,8 @@ Pull and Push emits one terminal event. Durations use only the injected `Monoton
 and are captured before the observer runs; without that clock, duration is null. The full
 engine reason-code catalogue, with producer, retryability, cursor-hold effect and owner,
 is in the [sync contract specification](spec/sync-contract.md#diagnostics-and-redaction).
+The unkeyed `SETTLE` event times the guarded batch call; keyed settlement classifications
+have null duration because the storage port does not measure each item separately.
 
 ## Guarantees
 

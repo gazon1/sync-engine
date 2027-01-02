@@ -114,6 +114,7 @@ internal object SyncDiagnosticReasons {
     const val SETTLEMENT_FAILURE: String = "settlement-failure"
     const val APPLY_FAILURE: String = "apply-failure"
     const val CLAIM_FAILURE: String = "claim-failure"
+    const val CLAIM_RELEASE_FAILURE: String = "claim-release-failure"
     const val APPLIED: String = "applied"
     const val SKIPPED: String = "skipped"
     const val SUPERSEDED: String = "superseded"
@@ -153,6 +154,7 @@ internal object SyncDiagnosticReasons {
             SETTLEMENT_FAILURE,
             APPLY_FAILURE,
             CLAIM_FAILURE,
+            CLAIM_RELEASE_FAILURE,
             APPLIED,
             SKIPPED,
             SUPERSEDED,

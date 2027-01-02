@@ -471,6 +471,7 @@ The engine-owned reason-code catalogue is closed. Codes are safe for exact consu
 | `cancelled`, `cycle-failure` | Cycle/phase left by cancellation or uncaught failure | Yes, on a later request | Cancellation never commits | Engine or Push |
 | `no-pending-work` | Claim completed with an empty batch | No work to retry | No | Push |
 | `claim-failure` | Local outbox claim failed | Yes | No | Push |
+| `claim-release-failure` | Claim cleanup failed after phase work | Yes, claimed work remains recoverable | No | Push |
 | `transport-failure`, `protocol-failure:missing-response`, `protocol-failure:unknown-patch-id`, `missing-response` | Push delivery is ambiguous or response is unusable/incomplete | Yes; delivery remains unknown | No | Push |
 | `accepted`, `conflict`, `terminal-rejection`, `retryable-failure`, `delivery-unknown` | Per-operation remote classification | Conflict is superseded; retryable/unknown retry within budget; rejection is terminal | No | Push |
 | `dead-letter:retry-budget-exhausted`, `dead-letter:terminal-outbound-rejection`, `dead-letter:unreadable-inbound` | Dead-letter classification; successful shelving is successful local settlement | No for this operation | Inbound unreadable holds Pull | Push or Pull |
@@ -479,6 +480,8 @@ The engine-owned reason-code catalogue is closed. Codes are safe for exact consu
 | `applied`, `skipped`, `superseded`, `corrupt`, `unsupported` | Engine classification of an inbound application outcome; adapter-private reason is not emitted | Corrupt/unsupported hold; safe classifications do not | Corrupt/unsupported hold | Pull |
 
 Observers run synchronously on the sync path. They must be fast and non-blocking, perform no I/O, and must not recursively invoke the same engine. Ordinary observer `Exception`s are isolated and are not counted or exposed; fatal `Error`s propagate.
+
+For `SETTLE`, an event without an `operationId` reports the duration of the single guarded batch settlement call. Operation-associated settlement events classify each operation but leave `durationNanos` null because the storage contract performs one batch operation and does not expose per-operation timings. Dead-letter shelving is a separate per-operation storage call and its associated event carries that call's duration.
 
 Port ownership:
 - ScopeProvider: app resolves eligible local scope; null means none. Engine has no account-selection policy.

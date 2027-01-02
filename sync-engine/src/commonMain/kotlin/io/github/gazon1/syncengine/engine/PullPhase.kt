@@ -181,11 +181,11 @@ public class PullPhase(
         var dropped = 0
         var pages = 0
         var hasCommittedPage = false
-        val cycleStart = monotonicClock?.nowNanos()
         var terminalOutcome = SyncDiagnosticOutcome.FAILED
         var terminalReason: String? = SyncDiagnosticReasons.PULL_FAILURE
 
         reporter.record(SyncDiagnosticStage.PULL, SyncDiagnosticOutcome.STARTED)
+        val cycleStart = monotonicClock?.nowNanos()
         try {
             while (pages < maxPages) {
                 if (!cursorStore.isLeaseCurrent(scope, lease)) {

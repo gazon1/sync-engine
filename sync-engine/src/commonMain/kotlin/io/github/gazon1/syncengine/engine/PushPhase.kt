@@ -110,117 +110,123 @@ public class PushPhase(
         var recordScopes: Map<String, SyncScope> = emptyMap()
         var failure: Throwable? = null
         var cleanupFailure: Throwable? = null
-        val phaseStart = monotonicClock?.nowNanos()
         var phaseOutcome = SyncDiagnosticOutcome.FAILED
         var phaseReason: String? = SyncDiagnosticReasons.CYCLE_FAILURE
+        var summary: PushSummary? = null
 
         reporter.record(SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.STARTED)
-        val summary =
+        val phaseStart = monotonicClock?.nowNanos()
+        try {
+            currentCoroutineContext().ensureActive()
+            reporter.record(SyncDiagnosticStage.CLAIM, SyncDiagnosticOutcome.STARTED)
+            val claimStart = monotonicClock?.nowNanos()
+            // Claiming mutates storage before the result reaches us. Holding the
+            // claim call in a NonCancellable block lets us capture the exact claimed
+            // records before cancellation is observed, so the cleanup below can
+            // always release them under the same lease and original record scopes.
             try {
-                currentCoroutineContext().ensureActive()
-                reporter.record(SyncDiagnosticStage.CLAIM, SyncDiagnosticOutcome.STARTED)
-                val claimStart = monotonicClock?.nowNanos()
-                // Claiming mutates storage before the result reaches us. Holding the
-                // claim call in a NonCancellable block lets us capture the exact claimed
-                // records before cancellation is observed, so the cleanup below can
-                // always release them under the same lease and original record scopes.
-                try {
-                    withContext(NonCancellable) {
-                        val batch =
-                            storage.claimOutbox(
-                                scope = scope,
-                                limit = batchLimit,
-                                nowEpochMillis = now,
-                                includeSameOwnerAccountScope = true,
-                                lease = lease,
-                            )
-                        if (batch.isNotEmpty()) {
-                            claimed = batch
-                            recordScopes = batch.associate { it.patch.patchId to it.scope }
-                        }
+                withContext(NonCancellable) {
+                    val batch =
+                        storage.claimOutbox(
+                            scope = scope,
+                            limit = batchLimit,
+                            nowEpochMillis = now,
+                            includeSameOwnerAccountScope = true,
+                            lease = lease,
+                        )
+                    if (batch.isNotEmpty()) {
+                        claimed = batch
+                        recordScopes = batch.associate { it.patch.patchId to it.scope }
                     }
-                } catch (throwable: Exception) {
-                    reporter.record(
-                        SyncDiagnosticStage.CLAIM,
-                        if (throwable is CancellationException) {
-                            SyncDiagnosticOutcome.CANCELLED
-                        } else {
-                            SyncDiagnosticOutcome.FAILED
-                        },
-                        reasonCode =
-                            if (throwable is CancellationException) {
-                                SyncDiagnosticReasons.CANCELLED
-                            } else {
-                                SyncDiagnosticReasons.CLAIM_FAILURE
-                            },
-                        durationNanos = reporter.elapsedSince(claimStart),
-                    )
-                    throw throwable
                 }
-                currentCoroutineContext().ensureActive()
+            } catch (throwable: Exception) {
                 reporter.record(
                     SyncDiagnosticStage.CLAIM,
-                    if (claimed.isEmpty()) {
-                        SyncDiagnosticOutcome.SKIPPED
+                    if (throwable is CancellationException) {
+                        SyncDiagnosticOutcome.CANCELLED
                     } else {
-                        SyncDiagnosticOutcome.SUCCEEDED
+                        SyncDiagnosticOutcome.FAILED
                     },
                     reasonCode =
-                        if (claimed.isEmpty()) {
-                            SyncDiagnosticReasons.NO_PENDING_WORK
+                        if (throwable is CancellationException) {
+                            SyncDiagnosticReasons.CANCELLED
                         } else {
-                            null
+                            SyncDiagnosticReasons.CLAIM_FAILURE
                         },
                     durationNanos = reporter.elapsedSince(claimStart),
                 )
+                throw throwable
+            }
+            currentCoroutineContext().ensureActive()
+            reporter.record(
+                SyncDiagnosticStage.CLAIM,
                 if (claimed.isEmpty()) {
+                    SyncDiagnosticOutcome.SKIPPED
+                } else {
+                    SyncDiagnosticOutcome.SUCCEEDED
+                },
+                reasonCode =
+                    if (claimed.isEmpty()) {
+                        SyncDiagnosticReasons.NO_PENDING_WORK
+                    } else {
+                        null
+                    },
+                durationNanos = reporter.elapsedSince(claimStart),
+            )
+            if (claimed.isEmpty()) {
+                phaseOutcome = SyncDiagnosticOutcome.SUCCEEDED
+                phaseReason = null
+                summary = PushSummary(0, 0, 0, 0, 0)
+            } else {
+                val claimedSummary = runClaimed(scope, lease, claimed, recordScopes, reporter)
+                if (cursorStore.isLeaseCurrent(scope, lease)) {
                     phaseOutcome = SyncDiagnosticOutcome.SUCCEEDED
                     phaseReason = null
-                    PushSummary(0, 0, 0, 0, 0)
                 } else {
-                    val claimedSummary = runClaimed(scope, lease, claimed, recordScopes, reporter)
-                    if (cursorStore.isLeaseCurrent(scope, lease)) {
-                        phaseOutcome = SyncDiagnosticOutcome.SUCCEEDED
-                        phaseReason = null
-                    } else {
-                        phaseOutcome = SyncDiagnosticOutcome.FAILED
-                        phaseReason = SyncDiagnosticReasons.SCOPE_GONE
-                    }
-                    claimedSummary
+                    phaseOutcome = SyncDiagnosticOutcome.FAILED
+                    phaseReason = SyncDiagnosticReasons.SCOPE_GONE
                 }
-            } catch (expectedError: Throwable) {
-                failure = expectedError
-                if (expectedError is CancellationException) {
-                    phaseOutcome = SyncDiagnosticOutcome.CANCELLED
-                    phaseReason = SyncDiagnosticReasons.CANCELLED
-                    reporter.record(
-                        SyncDiagnosticStage.PUSH,
-                        SyncDiagnosticOutcome.CANCELLED,
-                        reasonCode = SyncDiagnosticReasons.CANCELLED,
-                    )
-                }
-                throw expectedError
-            } finally {
-                reporter.record(
-                    SyncDiagnosticStage.PUSH,
-                    phaseOutcome,
-                    reasonCode = phaseReason,
-                    durationNanos = reporter.elapsedSince(phaseStart),
-                )
-                if (claimed.isNotEmpty()) {
-                    cleanupFailure = releaseClaims(scope, recordScopes, lease)
-                    val cleanup = cleanupFailure
-                    val primaryFailure = failure
-                    if (cleanup != null && primaryFailure != null && primaryFailure !== cleanup) {
-                        primaryFailure.addSuppressed(cleanup)
-                    }
+                summary = claimedSummary
+            }
+        } catch (expectedError: Throwable) {
+            failure = expectedError
+            if (expectedError is CancellationException) {
+                phaseOutcome = SyncDiagnosticOutcome.CANCELLED
+                phaseReason = SyncDiagnosticReasons.CANCELLED
+            }
+        } finally {
+            if (claimed.isNotEmpty()) {
+                cleanupFailure = releaseClaims(scope, recordScopes, lease)
+                val cleanup = cleanupFailure
+                val primaryFailure = failure
+                if (cleanup != null && primaryFailure != null && primaryFailure !== cleanup) {
+                    primaryFailure.addSuppressed(cleanup)
+                } else if (cleanup != null) {
+                    failure = cleanup
+                    phaseOutcome =
+                        if (cleanup is CancellationException) {
+                            SyncDiagnosticOutcome.CANCELLED
+                        } else {
+                            SyncDiagnosticOutcome.FAILED
+                        }
+                    phaseReason =
+                        if (cleanup is CancellationException) {
+                            SyncDiagnosticReasons.CANCELLED
+                        } else {
+                            SyncDiagnosticReasons.CLAIM_RELEASE_FAILURE
+                        }
                 }
             }
-        val cleanup = cleanupFailure
-        if (cleanup != null) {
-            throw cleanup
+            reporter.record(
+                SyncDiagnosticStage.PUSH,
+                phaseOutcome,
+                reasonCode = phaseReason,
+                durationNanos = reporter.elapsedSince(phaseStart),
+            )
         }
-        return summary
+        val failureToThrow = failure
+        if (failureToThrow != null) throw failureToThrow
+        return checkNotNull(summary)
     }
 
     /** What the phase does with one claimed record. */
@@ -336,12 +342,16 @@ public class PushPhase(
                 throw throwable
             }
             val settleDuration = reporter.elapsedSince(settleStart)
+            reporter.record(
+                SyncDiagnosticStage.SETTLE,
+                SyncDiagnosticOutcome.SUCCEEDED,
+                durationNanos = settleDuration,
+            )
             settleable.forEach { outcome ->
                 reporter.record(
                     SyncDiagnosticStage.SETTLE,
                     SyncDiagnosticOutcome.SUCCEEDED,
                     operationId = outcome.patchId,
-                    durationNanos = settleDuration,
                 )
             }
             if (!cursorStore.isLeaseCurrent(scope, lease)) {
