@@ -27,11 +27,13 @@ import kotlinx.coroutines.withContext
  * after a newer request was processed is outdated. An outdated request is
  * dropped without touching the pending work. A request that observed that no
  * scope is active anymore is the freshest one: it drops the pending work of the
- * older requests and runs no cycle. The invalidation survives the failure of a
- * running cycle: the tickets that the runner claimed belong to the invalidated
- * work and are not restored. Both the outdated request and the request without
- * a scope advance the order of the processed requests, so that an older
- * request cannot restore work that is gone.
+ * older scoped requests and runs no cycle. The invalidation survives the
+ * failure of a running cycle: the tickets that the runner claimed belong to the
+ * invalidated work and are not restored. Both the outdated request and the
+ * request without a scope advance the order of the processed requests, so that
+ * an older request cannot restore work that is gone. The requests without a
+ * scope are not part of that order: their tickets carry no sequence number of
+ * their own, so the invalidation does not reach them.
  *
  * The single-flight guarantee is local to one coordinator instance. It does not
  * serialize two coordinators, two engine instances or two processes that write the
@@ -118,10 +120,11 @@ public class SyncCoordinator {
      * request was processed is outdated: it is dropped without touching the
      * pending work and without running a cycle. A request that observes that no
      * scope is active anymore advances the order of the processed requests,
-     * drops the pending work of the older requests and runs no cycle. It does
-     * not cancel a cycle that is already running, and the invalidation also
-     * covers the tickets that the running cycle claimed: the failure of that
-     * cycle does not restore them.
+     * drops the pending scoped work of the older requests and runs no cycle. It
+     * does not cancel a cycle that is already running, and the invalidation
+     * also covers the tickets that the running cycle claimed: the failure of
+     * that cycle does not restore them. The tickets of the requests without a
+     * scope are not part of that work and survive the invalidation.
      *
      * An exception or a cancellation of the resolution leaves the coordinator
      * unchanged: it propagates to the caller, no ticket is left behind and the
@@ -158,8 +161,15 @@ public class SyncCoordinator {
                     // tickets it claimed: they belong to the work this
                     // request invalidated.
                     invalidatedSequence = sequence
-                    pendingTickets.clear()
-                    pendingKey = null
+                    // Only the pending scoped work of the older requests is
+                    // invalidated. The tickets of the requests without a
+                    // scope carry no sequence of their own, so they are not
+                    // part of the invalidated work and they survive it.
+                    pendingTickets.removeAll { it.sequence < invalidatedSequence }
+                    // The key of the pending work follows the tickets that are
+                    // left: the pending group is either the group of the
+                    // unscoped requests or the group of a scoped request.
+                    pendingKey = pendingTickets.firstOrNull()?.key
                     SyncCycleOutcome.SCOPE_GONE
                 }
             }

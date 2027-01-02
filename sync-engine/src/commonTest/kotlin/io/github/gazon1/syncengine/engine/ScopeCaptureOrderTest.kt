@@ -381,6 +381,135 @@ class ScopeCaptureOrderTest {
         }
 
     @Test
+    fun aNoScopeRequestDoesNotDropPendingUnscopedCycle() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val gate = CompletableDeferred<Unit>()
+            var scopedRuns = 0
+            var unscopedRuns = 0
+
+            // The scoped request runs a cycle and holds the runner.
+            val scoped =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        scopedRuns++
+                        gate.await()
+                    }
+                }
+            runCurrent()
+            assertEquals(1, scopedRuns, "the scoped cycle must be running")
+
+            // The unscoped request registers its ticket and waits for the
+            // runner.
+            val unscoped =
+                async {
+                    coordinator.requestCycle {
+                        unscopedRuns++
+                    }
+                }
+            runCurrent()
+            assertEquals(
+                0,
+                unscopedRuns,
+                "the unscoped cycle must wait for the runner",
+            )
+
+            // A newer scoped request observes that no scope is active anymore.
+            // It invalidates the pending scoped work of the older requests.
+            val gone =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { null },
+                    ) {
+                        scopedRuns++
+                    }
+                }
+            runCurrent()
+            assertEquals(
+                SyncCycleOutcome.SCOPE_GONE,
+                gone.await(),
+                "the newer request must report the missing scope",
+            )
+
+            // The running cycle completes and releases the runner.
+            gate.complete(Unit)
+            runCurrent()
+
+            assertEquals(
+                SyncCycleOutcome.RAN,
+                scoped.await(),
+                "the running scoped cycle must complete",
+            )
+            assertTrue(
+                unscoped.await(),
+                "the unscoped request must run its cycle: its registered trigger " +
+                    "must not be lost by the invalidation of the scoped work",
+            )
+            assertEquals(1, unscopedRuns, "the unscoped cycle must run exactly once")
+            assertEquals(
+                1,
+                scopedRuns,
+                "the request without a scope must not run a cycle",
+            )
+        }
+
+    @Test
+    fun aFailingScopedCycleDoesNotDropPendingUnscopedCycle() =
+        runTest {
+            supervisorScope {
+                val coordinator = SyncCoordinator()
+                val gate = CompletableDeferred<Unit>()
+                val failure = IllegalStateException("boom")
+                var scopedRuns = 0
+                var unscopedRuns = 0
+
+                // The scoped request runs a cycle and holds the runner.
+                val scoped =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { testScope },
+                        ) {
+                            scopedRuns++
+                            gate.await()
+                            throw failure
+                        }
+                    }
+                runCurrent()
+                assertEquals(1, scopedRuns, "the scoped cycle must be running")
+
+                // The unscoped request registers its ticket and waits for the
+                // runner.
+                val unscoped =
+                    async {
+                        coordinator.requestCycle {
+                            unscopedRuns++
+                        }
+                    }
+                runCurrent()
+                assertEquals(
+                    0,
+                    unscopedRuns,
+                    "the unscoped cycle must wait for the runner",
+                )
+
+                // The scoped cycle fails. The failure must not destroy the
+                // pending work of the unscoped request.
+                gate.complete(Unit)
+                runCurrent()
+
+                assertFailsWith<IllegalStateException> { scoped.await() }
+                assertTrue(
+                    unscoped.await(),
+                    "the unscoped request must run its cycle after the failure",
+                )
+                assertEquals(1, unscopedRuns, "the unscoped cycle must run exactly once")
+                assertEquals(1, scopedRuns, "the scoped cycle must run exactly once")
+            }
+        }
+
+    @Test
     fun aLateScopeResolutionDoesNotEvictThePendingWorkOfANewerRequest() =
         runTest {
             val coordinator = SyncCoordinator()
