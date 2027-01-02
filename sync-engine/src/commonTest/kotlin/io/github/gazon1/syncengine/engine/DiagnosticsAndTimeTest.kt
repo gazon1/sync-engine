@@ -743,6 +743,49 @@ class DiagnosticsAndTimeTest {
         }
 
     @Test
+    fun cancellationAfterClaimCompletesReportsClaimDurationAndReleasesClaims() =
+        runTest {
+            val cycle = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+            val claimEntered = CompletableDeferred<Unit>()
+            val finishClaim = CompletableDeferred<Unit>()
+            val observedFailure = CompletableDeferred<Throwable>()
+            cycle.storage.beforeClaim = {
+                claimEntered.complete(Unit)
+                finishClaim.await()
+            }
+
+            val worker =
+                launch {
+                    try {
+                        engine(cycle).requestSync()
+                    } catch (failure: Throwable) {
+                        observedFailure.complete(failure)
+                    }
+                }
+            claimEntered.await()
+            val cancellation = CancellationException("cancelled during claim")
+            worker.cancel(cancellation)
+            finishClaim.complete(Unit)
+            worker.join()
+
+            assertTrue(observedFailure.isCompleted)
+            assertTrue(observedFailure.await() === cancellation)
+            assertDuration(cycle, SyncDiagnosticStage.CLAIM, SyncDiagnosticOutcome.CANCELLED)
+            val claimEvents =
+                cycle.diagnostics.events.filter {
+                    it.stage ==
+                        SyncDiagnosticStage.CLAIM
+                }
+            assertEquals(1, claimEvents.count { it.outcome == SyncDiagnosticOutcome.STARTED })
+            assertEquals(1, claimEvents.count { it.outcome == SyncDiagnosticOutcome.CANCELLED })
+            assertEquals(2, claimEvents.size)
+            assertOneAggregatePushTerminal(cycle, SyncDiagnosticOutcome.CANCELLED)
+            assertTrue("P1" in cycle.storage.outbox)
+            assertTrue(cycle.storage.releaseCalls.isNotEmpty())
+            assertTrue(cycle.storage.claimed.isEmpty())
+        }
+
+    @Test
     fun failedSettlementAndShelvingReportExactDurations() =
         runTest {
             val settleCycle = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))

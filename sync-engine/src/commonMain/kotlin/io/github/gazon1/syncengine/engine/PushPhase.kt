@@ -138,6 +138,7 @@ public class PushPhase(
                         recordScopes = batch.associate { it.patch.patchId to it.scope }
                     }
                 }
+                currentCoroutineContext().ensureActive()
             } catch (throwable: Exception) {
                 reporter.record(
                     SyncDiagnosticStage.CLAIM,
@@ -156,7 +157,6 @@ public class PushPhase(
                 )
                 throw throwable
             }
-            currentCoroutineContext().ensureActive()
             reporter.record(
                 SyncDiagnosticStage.CLAIM,
                 if (claimed.isEmpty()) {
