@@ -34,11 +34,13 @@ public sealed interface SyncCycleResult {
 /**
  * Transport- and persistence-independent cycle orchestrator.
  *
- * Resolves the active local scope via [scopeProvider] (the engine has no
- * account-selection policy), then runs push then pull through the single-flight
- * [coordinator]. Wall time is used by the phases for persisted timestamps; the
- * [monotonicClock] measures in-process elapsed time for diagnostics/deadlines and is
- * never persisted.
+ * Runs push then pull for the active local scope through the single-flight
+ * [coordinator]. The engine has no account-selection policy: it delegates the
+ * resolution of the active scope to [scopeProvider] and the coordinator
+ * resolves it inside the coordinator, so that the order of the requests is the
+ * order in which they entered the coordinator. Wall time is used by the phases
+ * for persisted timestamps; the [monotonicClock] measures in-process elapsed time
+ * for diagnostics/deadlines and is never persisted.
  *
  * The engine owns the identity of a cycle: every cycle gets one opaque cycle id,
  * and the push and pull phases of that cycle receive it, so the diagnostics
@@ -58,7 +60,10 @@ public sealed interface SyncCycleResult {
  * The scope provider is called outside the internal locks of the coordinator. A
  * suspending or slow provider stops neither the running cycle nor the requests
  * that follow it, and an exception of the provider propagates to the caller
- * unchanged instead of being reported as a missing scope.
+ * unchanged instead of being reported as a missing scope. A request that
+ * observes that no scope is active participates in the order of the requests
+ * like every other request: it is neither a missing scope of the engine alone
+ * nor a request that restores the work of an older request.
  *
  * Diagnostics: [diagnostics] is optional. The observer is observational only:
  * an ordinary exception of the observer is isolated by the engine and can
@@ -84,31 +89,25 @@ public class SyncEngine(
 
     /** Requests a coalesced sync cycle for the current scope. */
     public suspend fun requestSync(): SyncCycleResult {
-        val scope = scopeProvider.currentScope()
-        if (scope == null) {
-            cycleReporter(null).record(
-                SyncDiagnosticStage.COORDINATION,
-                SyncDiagnosticOutcome.SKIPPED,
-                reasonCode = SyncDiagnosticReasons.NO_SCOPE,
-            )
-            return SyncCycleResult.NoScope
-        }
-
         val clock = monotonicClock
 
         var pushSummary: PushSummary? = null
         var pullResult: PullResult? = null
         var executed = false
         var scopeGone = false
+        var scopeChanged = false
         var cycleOutcome = SyncDiagnosticOutcome.FAILED
         var cycleReason: String? = null
         var cycleDurationNanos: Long? = null
 
+        // The scope is resolved by the coordinator, not by the engine: the
+        // coordinator allocates the order of the requests before it resolves the
+        // scope, so a request that observed that no scope is active participates
+        // in that order as well.
         val outcome =
-            coordinator.requestCycle(
-                scope = scope,
+            coordinator.requestScopedCycle(
                 resolveCurrentScope = { scopeProvider.currentScope() },
-            ) {
+            ) { scope ->
                 val cycleId = nextCycleId()
                 val reporter = cycleReporter(cycleId)
                 val cycleStart = clock?.nowNanos()
@@ -121,12 +120,13 @@ public class SyncEngine(
                         scopeGone = true
                         cycleOutcome = SyncDiagnosticOutcome.SKIPPED
                         cycleReason = SyncDiagnosticReasons.NO_SCOPE
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
                     if (currentScope != scope) {
+                        scopeChanged = true
                         cycleOutcome = SyncDiagnosticOutcome.SKIPPED
                         cycleReason = SyncDiagnosticReasons.SCOPE_CHANGED
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
 
                     val checkpoint = pullPhase.captureCheckpoint(scope)
@@ -143,7 +143,7 @@ public class SyncEngine(
                             )
                         cycleOutcome = SyncDiagnosticOutcome.FAILED
                         cycleReason = SyncDiagnosticReasons.NO_LIVE_LEASE
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
 
                     executed = true
@@ -153,12 +153,13 @@ public class SyncEngine(
                         scopeGone = true
                         cycleOutcome = SyncDiagnosticOutcome.FAILED
                         cycleReason = SyncDiagnosticReasons.SCOPE_GONE
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
                     if (scopeAfterPush != scope) {
+                        scopeChanged = true
                         cycleOutcome = SyncDiagnosticOutcome.SKIPPED
                         cycleReason = SyncDiagnosticReasons.SCOPE_CHANGED
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
                     pullResult = pullPhase.run(scope, checkpoint, cycleId)
                 } catch (cancellation: CancellationException) {
@@ -188,7 +189,6 @@ public class SyncEngine(
         val completed = ran && executed
 
         if (!completed) {
-            val scopeChanged = outcome == SyncCycleOutcome.SCOPE_SUPERSEDED
             val reason =
                 when {
                     scopeGone && !executed -> SyncDiagnosticReasons.NO_SCOPE

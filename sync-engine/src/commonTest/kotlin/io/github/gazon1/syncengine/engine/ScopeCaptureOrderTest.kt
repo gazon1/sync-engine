@@ -119,7 +119,7 @@ class ScopeCaptureOrderTest {
                 "the request of the active scope must be pending behind the running cycle",
             )
 
-            // The delayed request resumes and registers with the scope it
+            // The delayed request resumes and resolves with the scope it
             // captured before the switch.
             scopeProvider.releaseBlockedCall()
             runCurrent()
@@ -187,6 +187,75 @@ class ScopeCaptureOrderTest {
         }
 
     @Test
+    fun aRequestThatObservedNoScopeDoesNotRestoreTheWorkOfAnOlderRequest() =
+        runTest {
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1", scope = testScope, documentId = "doc-a"))
+            storage.seedShadow(
+                shadowRecord(scope = testScope, documentId = "doc-a", inFlightPatchId = "P1"),
+            )
+
+            val transport = InMemoryTransport()
+            transport.pushHandler = { patches ->
+                PushBatchResult(patches.map { PushOutcome.Accepted(it.patch.patchId, 1L) })
+            }
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val applier = InMemoryApplier(outcome = ApplyOutcome.Applied)
+            val scopeProvider = BlockingScopeProvider(testScope)
+            val engine =
+                SyncEngine(
+                    scopeProvider = scopeProvider,
+                    pushPhase = PushPhase(transport, storage, store, MutableWallClock()),
+                    pullPhase = PullPhase(transport, store, applier, storage, MutableWallClock()),
+                )
+
+            // The older request captures the scope and suspends before it
+            // registers.
+            scopeProvider.holdNextCall()
+            val older = async { engine.requestSync() }
+            runCurrent()
+            assertTrue(
+                scopeProvider.blocked,
+                "the older request must be suspended inside currentScope()",
+            )
+            assertEquals(testScope, scopeProvider.capturedWhileBlocked)
+
+            // The newer request observes that no scope is active anymore.
+            scopeProvider.current = null
+            val newer = async { engine.requestSync() }
+            runCurrent()
+            assertEquals(
+                SyncCycleResult.NoScope,
+                newer.await(),
+                "the newer request must report the missing scope",
+            )
+
+            // The scope comes back before the older request resumes.
+            scopeProvider.current = testScope
+            scopeProvider.releaseBlockedCall()
+            runCurrent()
+
+            assertEquals(
+                SyncCycleResult.Coalesced,
+                older.await(),
+                "the older request must not restore the work that the newer request found gone",
+            )
+            assertTrue(transport.pushCalls.isEmpty(), "the outdated request must not push")
+            assertTrue("P1" in storage.outbox, "the outdated request must not settle the patch")
+
+            // A request that enters the coordinator after the missing scope
+            // runs the work of the active scope.
+            val latest = engine.requestSync()
+            assertTrue(latest is SyncCycleResult.Ran, "the newer request must run a cycle")
+            assertEquals(
+                listOf(listOf("P1")),
+                transport.pushCalls.map { call -> call.map { it.patch.patchId } },
+                "the cycle of the active scope must push the pending patch",
+            )
+            assertTrue("P1" !in storage.outbox)
+        }
+
+    @Test
     fun aSuspendedScopeResolutionDoesNotBlockTheCompletionOfTheRunningCycle() =
         runTest {
             val coordinator = SyncCoordinator()
@@ -196,8 +265,7 @@ class ScopeCaptureOrderTest {
 
             val running =
                 async {
-                    coordinator.requestCycle(
-                        scope = testScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = { testScope },
                     ) {
                         runs++
@@ -212,8 +280,7 @@ class ScopeCaptureOrderTest {
             // internal lock of the coordinator while it runs.
             val suspended =
                 async {
-                    coordinator.requestCycle(
-                        scope = testScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = {
                             resolverGate.await()
                             testScope
@@ -248,15 +315,16 @@ class ScopeCaptureOrderTest {
     fun aLateScopeResolutionDoesNotEvictThePendingWorkOfANewerRequest() =
         runTest {
             val coordinator = SyncCoordinator()
+            val thirdScope = SyncScope("owner-3", "profile-3")
             val olderGate = CompletableDeferred<Unit>()
+            val runningGate = CompletableDeferred<Unit>()
             var runs = 0
 
             // The older request enters the coordinator first and suspends
             // while it resolves the scope.
             val older =
                 async {
-                    coordinator.requestCycle(
-                        scope = testScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = {
                             olderGate.await()
                             testScope
@@ -267,23 +335,39 @@ class ScopeCaptureOrderTest {
                 }
             runCurrent()
 
-            // The newer request resolves the current scope and registers. It
-            // must not wait for the suspended resolution of the older one.
-            val newer =
+            // A newer request runs a cycle and holds the runner.
+            val running =
                 async {
-                    coordinator.requestCycle(
-                        scope = otherScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = { otherScope },
                     ) {
                         runs++
+                        runningGate.await()
                     }
                 }
             runCurrent()
             assertEquals(1, runs, "the newer request must run its cycle")
 
-            // The older request resolves with the scope it captured before the
-            // switch. It is outdated: it must neither evict the pending work
-            // of the newer request nor run a cycle of the outdated scope.
+            // An even newer request registers its pending work behind the
+            // running cycle.
+            val newest =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { thirdScope },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+            assertEquals(
+                1,
+                runs,
+                "the newest request must be pending behind the running cycle",
+            )
+
+            // The older request resolves after both newer requests. It is
+            // outdated: it must neither evict the pending work of the newest
+            // request nor run a cycle of the outdated scope.
             olderGate.complete(Unit)
             runCurrent()
 
@@ -293,6 +377,17 @@ class ScopeCaptureOrderTest {
                 "the outdated request must not run a cycle",
             )
             assertEquals(1, runs, "only the newer request runs a cycle")
+
+            runningGate.complete(Unit)
+            runCurrent()
+
+            assertEquals(SyncCycleOutcome.RAN, running.await())
+            assertEquals(
+                SyncCycleOutcome.RAN,
+                newest.await(),
+                "the pending work of the newest request must survive the outdated request",
+            )
+            assertEquals(2, runs)
         }
 
     @Test
@@ -304,8 +399,7 @@ class ScopeCaptureOrderTest {
 
             val first =
                 async {
-                    coordinator.requestCycle(
-                        scope = testScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = { testScope },
                     ) {
                         runs++
@@ -318,8 +412,7 @@ class ScopeCaptureOrderTest {
             val others =
                 List(5) {
                     async {
-                        coordinator.requestCycle(
-                            scope = testScope,
+                        coordinator.requestScopedCycle(
                             resolveCurrentScope = { testScope },
                         ) {
                             runs++
@@ -350,8 +443,7 @@ class ScopeCaptureOrderTest {
 
             val cancelled =
                 async {
-                    coordinator.requestCycle(
-                        scope = testScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = {
                             resolverGate.await()
                             testScope
@@ -368,8 +460,7 @@ class ScopeCaptureOrderTest {
             // The coordinator is still usable and the cancelled request left
             // no pending ticket behind.
             val first =
-                coordinator.requestCycle(
-                    scope = testScope,
+                coordinator.requestScopedCycle(
                     resolveCurrentScope = { testScope },
                 ) {
                     runs++
@@ -378,8 +469,7 @@ class ScopeCaptureOrderTest {
             assertEquals(1, runs, "the cancelled request must not run a cycle")
 
             val second =
-                coordinator.requestCycle(
-                    scope = testScope,
+                coordinator.requestScopedCycle(
                     resolveCurrentScope = { testScope },
                 ) {
                     runs++
@@ -393,6 +483,59 @@ class ScopeCaptureOrderTest {
         }
 
     @Test
+    fun aCancelledNewerRequestDoesNotAdvanceTheOrderOfTheProcessedRequests() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val olderGate = CompletableDeferred<Unit>()
+            val newerGate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            // The older request enters the coordinator first and suspends
+            // while it resolves the scope.
+            val older =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = {
+                            olderGate.await()
+                            testScope
+                        },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+
+            // The newer request is cancelled while it resolves the scope. A
+            // cancelled request leaves no ticket and does not advance the order
+            // of the processed requests.
+            val newer =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = {
+                            newerGate.await()
+                            otherScope
+                        },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+            newer.cancel()
+            newer.join()
+
+            // The older request is therefore not outdated and still runs.
+            olderGate.complete(Unit)
+            runCurrent()
+
+            assertEquals(
+                SyncCycleOutcome.RAN,
+                older.await(),
+                "the cancelled request must not make the older request outdated",
+            )
+            assertEquals(1, runs)
+        }
+
+    @Test
     fun aFailingScopeResolutionPropagatesAndKeepsTheCoordinatorUsable() =
         runTest {
             val coordinator = SyncCoordinator()
@@ -401,8 +544,7 @@ class ScopeCaptureOrderTest {
 
             val thrown =
                 assertFailsWith<IllegalStateException> {
-                    coordinator.requestCycle(
-                        scope = testScope,
+                    coordinator.requestScopedCycle(
                         resolveCurrentScope = { throw failure },
                     ) {
                         runs++
@@ -412,8 +554,7 @@ class ScopeCaptureOrderTest {
             assertEquals(0, runs, "a failed resolution runs no cycle")
 
             val outcome =
-                coordinator.requestCycle(
-                    scope = testScope,
+                coordinator.requestScopedCycle(
                     resolveCurrentScope = { testScope },
                 ) {
                     runs++
@@ -432,8 +573,7 @@ class ScopeCaptureOrderTest {
 
                 val failing =
                     async {
-                        coordinator.requestCycle(
-                            scope = testScope,
+                        coordinator.requestScopedCycle(
                             resolveCurrentScope = { testScope },
                         ) {
                             runs++
@@ -445,8 +585,7 @@ class ScopeCaptureOrderTest {
 
                 val pending =
                     async {
-                        coordinator.requestCycle(
-                            scope = testScope,
+                        coordinator.requestScopedCycle(
                             resolveCurrentScope = { testScope },
                         ) {
                             runs++
@@ -463,5 +602,102 @@ class ScopeCaptureOrderTest {
                 )
                 assertEquals(2, runs)
             }
+        }
+
+    @Test
+    fun aFailingCycleKeepsThePendingRequestOfAnotherScope() =
+        runTest {
+            supervisorScope {
+                val coordinator = SyncCoordinator()
+                val gate = CompletableDeferred<Unit>()
+                var runs = 0
+
+                val failing =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { testScope },
+                        ) {
+                            runs++
+                            gate.await()
+                            throw IllegalStateException("boom")
+                        }
+                    }
+                runCurrent()
+
+                val pending =
+                    async {
+                        coordinator.requestScopedCycle(
+                            resolveCurrentScope = { otherScope },
+                        ) {
+                            runs++
+                        }
+                    }
+                runCurrent()
+
+                gate.complete(Unit)
+                assertFailsWith<IllegalStateException> { failing.await() }
+                assertEquals(
+                    SyncCycleOutcome.RAN,
+                    pending.await(),
+                    "the pending request of the other scope must survive the failure",
+                )
+                assertEquals(2, runs)
+            }
+        }
+
+    @Test
+    fun theCancellationOfAWaitingCallerKeepsTheTicketOfAnotherCaller() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val gate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            val running =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                        gate.await()
+                    }
+                }
+            runCurrent()
+            assertEquals(1, runs)
+
+            val cancelled =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                    }
+                }
+            val waiting =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+
+            cancelled.cancel()
+            cancelled.join()
+
+            gate.complete(Unit)
+            runCurrent()
+
+            assertEquals(SyncCycleOutcome.RAN, running.await())
+            assertEquals(
+                2,
+                runs,
+                "the ticket of the waiting caller must survive the cancellation of another caller",
+            )
+            assertEquals(
+                SyncCycleOutcome.COALESCED,
+                waiting.await(),
+                "the waiting caller joined the cycle of the running caller",
+            )
         }
 }
