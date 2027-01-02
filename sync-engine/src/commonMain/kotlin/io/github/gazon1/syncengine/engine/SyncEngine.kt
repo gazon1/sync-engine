@@ -15,7 +15,10 @@ public sealed interface SyncCycleResult {
     /** The request was coalesced into an already-running cycle. */
     public data object Coalesced : SyncCycleResult
 
-    /** A cycle ran to completion (phases may have held or partially failed internally). */
+    /**
+     * Orchestration returned normally. This does not mean all operations were
+     * accepted or that Pull committed its cursor; inspect phase results.
+     */
     public data class Ran(
         /** The summary of the push phase, or null when the cycle had no push. */
         val push: PushSummary?,
@@ -80,8 +83,6 @@ public class SyncEngine(
             return SyncCycleResult.NoScope
         }
 
-        val clock = monotonicClock
-
         var pushSummary: PushSummary? = null
         var pullResult: PullResult? = null
         var executed = false
@@ -94,9 +95,9 @@ public class SyncEngine(
             coordinator.requestCycle(scope) {
                 val cycleId = nextCycleId()
                 val reporter = cycleReporter(cycleId)
-                val cycleStart = clock?.nowNanos()
                 reporter.record(SyncDiagnosticStage.COORDINATION, SyncDiagnosticOutcome.STARTED)
                 reporter.record(SyncDiagnosticStage.CYCLE, SyncDiagnosticOutcome.STARTED)
+                val cycleStart = reporter.startTiming()
                 cycleOutcome = SyncDiagnosticOutcome.SUCCEEDED
                 try {
                     val currentScope = scopeProvider.currentScope()

@@ -61,6 +61,8 @@ internal class InMemoryStorage : SyncStorage {
     val guardedSkips = mutableListOf<String>()
     var settleException: Throwable? = null
     var releaseException: Throwable? = null
+    var claimException: Throwable? = null
+    var shelveException: Throwable? = null
     var liveLease: SyncScopeLease? = null
     var beforeClaim: (suspend () -> Unit)? = null
     var beforeSettle: (suspend () -> Unit)? = null
@@ -149,6 +151,7 @@ internal class InMemoryStorage : SyncStorage {
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
         beforeClaim?.invoke()
+        claimException?.let { throw it }
         val live = liveLease
         if (live != null && live != lease) {
             staleClaimRejections++
@@ -365,6 +368,7 @@ internal class InMemoryStorage : SyncStorage {
         lease: SyncScopeLease,
     ): Boolean {
         beforeShelve?.invoke()
+        shelveException?.let { throw it }
         if (isStaleLease(lease)) {
             staleShelveRejections++
             return false

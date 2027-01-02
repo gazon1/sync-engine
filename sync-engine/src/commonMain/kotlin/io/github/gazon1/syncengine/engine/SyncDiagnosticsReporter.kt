@@ -5,6 +5,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import kotlinx.coroutines.CancellationException
 
 /**
  * The narrow diagnostics seam the engine stages write to.
@@ -20,7 +21,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnostics
  * responses are never part of an event.
  *
  * An observer that throws an ordinary [Exception] is isolated: the failure is
- * swallowed and counted, so it can neither change the result of the operation
+ * swallowed, so it can neither change the result of the operation
  * nor mask the failure the operation was already reporting. The failure is
  * never reported through the same observer, so an observer can never trigger
  * itself recursively. Fatal [Error]s are not suppressed.
@@ -30,10 +31,6 @@ internal class SyncDiagnosticsReporter(
     private val cycleId: String? = null,
     private val monotonicClock: MonotonicClock? = null,
 ) {
-    /** The number of ordinary observer failures this reporter has swallowed. */
-    var observerFailures: Int = 0
-        private set
-
     /**
      * Emits one event. Nothing happens when no observer is registered.
      *
@@ -61,9 +58,54 @@ internal class SyncDiagnosticsReporter(
         try {
             target.record(event)
         } catch (ignoredObserverFailure: Exception) {
-            // The failure is counted, never reported through the same observer: an
-            // observer can never trigger itself recursively.
-            observerFailures++
+            // Never report observer failures through the same observer.
+        }
+    }
+
+    /** Starts timing from the injected monotonic clock when one is available. */
+    fun startTiming(): Long? = monotonicClock?.nowNanos()
+
+    /**
+     * Runs one operation whose ordinary failure is reported as [failureReason].
+     * The duration is captured before the observer runs; cancellation is reported
+     * and rethrown unchanged, while fatal errors pass through untouched.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    // Adapter failures are intentionally reported and rethrown unchanged.
+    suspend fun <T> measure(
+        stage: SyncDiagnosticStage,
+        operationId: String? = null,
+        failureReason: String,
+        operation: suspend () -> T,
+    ): T {
+        val startedAt = startTiming()
+        return try {
+            val result = operation()
+            record(
+                stage,
+                SyncDiagnosticOutcome.SUCCEEDED,
+                operationId = operationId,
+                durationNanos = elapsedSince(startedAt),
+            )
+            result
+        } catch (cancellation: CancellationException) {
+            record(
+                stage,
+                SyncDiagnosticOutcome.CANCELLED,
+                operationId = operationId,
+                reasonCode = SyncDiagnosticReasons.CANCELLED,
+                durationNanos = elapsedSince(startedAt),
+            )
+            throw cancellation
+        } catch (failure: Exception) {
+            record(
+                stage,
+                SyncDiagnosticOutcome.FAILED,
+                operationId = operationId,
+                reasonCode = failureReason,
+                durationNanos = elapsedSince(startedAt),
+            )
+            throw failure
         }
     }
 
@@ -117,9 +159,54 @@ internal object SyncDiagnosticReasons {
     const val PAGE_INVALID_EVENTS_WITHOUT_CURSOR: String = "invalid-page:events-without-next-cursor"
     const val PAGE_LIMIT_REACHED: String = "page-limit-reached"
     const val COMMIT_FAILURE: String = "commit-failure"
+    const val SETTLEMENT_FAILURE: String = "settlement-failure"
+    const val APPLY_FAILURE: String = "apply-failure"
+    const val CLAIM_FAILURE: String = "claim-failure"
+    const val CLAIM_RELEASE_FAILURE: String = "claim-release-failure"
     const val APPLIED: String = "applied"
     const val SKIPPED: String = "skipped"
     const val SUPERSEDED: String = "superseded"
     const val CORRUPT: String = "corrupt"
     const val UNSUPPORTED: String = "unsupported"
+
+    /** The closed engine-owned vocabulary, kept enumerable for drift tests. */
+    val ALL: Set<String> =
+        setOf(
+            COALESCED,
+            NO_SCOPE,
+            SCOPE_CHANGED,
+            SCOPE_GONE,
+            STALE_LEASE,
+            NO_LIVE_LEASE,
+            CANCELLED,
+            CYCLE_FAILURE,
+            NO_PENDING_WORK,
+            TRANSPORT_FAILURE,
+            PROTOCOL_FAILURE_MISSING,
+            PROTOCOL_FAILURE_UNKNOWN_ID,
+            MISSING_RESPONSE,
+            ACCEPTED,
+            CONFLICT,
+            TERMINAL_REJECTION,
+            RETRYABLE_FAILURE,
+            DELIVERY_UNKNOWN,
+            DEAD_LETTER_RETRY_BUDGET,
+            DEAD_LETTER_TERMINAL,
+            DEAD_LETTER_UNREADABLE,
+            PULL_FAILURE,
+            PAGE_INVALID_MORE_WITHOUT_CURSOR,
+            PAGE_INVALID_NO_PROGRESS,
+            PAGE_INVALID_EVENTS_WITHOUT_CURSOR,
+            PAGE_LIMIT_REACHED,
+            COMMIT_FAILURE,
+            SETTLEMENT_FAILURE,
+            APPLY_FAILURE,
+            CLAIM_FAILURE,
+            CLAIM_RELEASE_FAILURE,
+            APPLIED,
+            SKIPPED,
+            SUPERSEDED,
+            CORRUPT,
+            UNSUPPORTED,
+        )
 }

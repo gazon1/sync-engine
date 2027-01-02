@@ -619,11 +619,14 @@ public final class io/github/gazon1/syncengine/contract/SyncDiagnosticStage : ja
 	public static final field COORDINATION Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field CYCLE Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field ENQUEUE Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
+	public static final field FETCH Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field HLC Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field PULL Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field PUSH Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field SCOPE Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static final field SETTLE Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
+	public static final field TRANSPORT Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
+	public static final field VALIDATE Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;
 	public static fun values ()[Lio/github/gazon1/syncengine/contract/SyncDiagnosticStage;

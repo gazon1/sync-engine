@@ -381,21 +381,16 @@ last page, and the applier has to be idempotent.
 
 ## Diagnostics and redaction
 
-`SyncDiagnostics` is an optional observer of typed, payload-free events. The events carry
-the cycle id, the operation id (the patch id of a push event, the event id of a pull event),
-the stage, the outcome, an optional duration and a stable reason code.
+`SyncDiagnostics` is an optional synchronous observer of payload-free events. Ordinary
+observer exceptions are isolated; fatal `Error`s propagate. Keep the observer fast,
+non-blocking and free of I/O or recursive sync calls. Events contain no credentials,
+payloads or private identifiers. Durations use the injected monotonic clock and are
+computed before the observer runs.
 
-The observer is observational only:
-
-- An ordinary exception of the observer is isolated: it can neither change the result of a
-  cycle nor mask a failure the cycle was already reporting.
-- A fatal error (for example an `AssertionError`) propagates immediately.
-- The observer must not trigger sync work recursively.
-
-The events never contain an owner id, a profile id, a document id, a payload, a credential
-or any other personal data. The correlation ids are opaque and scope-safe. The reason codes
-of the engine are a stable vocabulary; the reason code of an adapter stays with the adapter
-and never enters an event.
+`CYCLE/SUCCEEDED` reports normal orchestration, not complete replication. Use terminal
+`PULL` and operation-level `PUSH`/`SETTLE` events for phase outcomes. The full stage
+ownership, reason-code catalogue, retry and cursor semantics, and batch settlement timing
+are defined by the [sync contract specification](spec/sync-contract.md#diagnostics-and-redaction).
 
 ## Guarantees
 
