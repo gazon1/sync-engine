@@ -225,14 +225,13 @@ public class PushPhase(
             return PushSummary(claimed.size, 0, 0, 0)
         }
 
-        val outcomes = obtainOutcomes(scope, claimed, lease, reporter)
+        val outcomesByPatchId = obtainOutcomes(scope, claimed, lease, reporter)
         currentCoroutineContext().ensureActive()
         if (!cursorStore.isLeaseCurrent(scope, lease)) {
             reportScopeGone(reporter)
             return PushSummary(claimed.size, 0, 0, 0)
         }
 
-        val byPatchId = outcomes.associateBy { it.patchId }
         val settleable = mutableListOf<PushOutcome>()
         val settleScopes = mutableMapOf<String, SyncScope>()
         val deadLetters = mutableListOf<SyncDeadLetterRecord>()
@@ -242,9 +241,7 @@ public class PushPhase(
 
         for (record in claimed) {
             val patchId = record.patch.patchId
-            val resolved =
-                byPatchId[patchId]
-                    ?: PushOutcome.DeliveryUnknown(patchId, SyncDiagnosticReasons.MISSING_RESPONSE)
+            val resolved = outcomesByPatchId.getValue(patchId)
             val decision = decide(record, resolved, timestamp)
             reporter.record(
                 SyncDiagnosticStage.PUSH,
@@ -499,9 +496,8 @@ public class PushPhase(
         claimed: List<SyncOutboxRecord>,
         lease: SyncScopeLease,
         reporter: SyncDiagnosticsReporter,
-    ): List<PushOutcome> {
+    ): Map<String, PushOutcome> {
         reporter.record(SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.STARTED)
-        val patchIds = claimed.map { it.patch.patchId }
         val result: PushBatchResult =
             try {
                 transport.push(
@@ -519,19 +515,22 @@ public class PushPhase(
                     SyncDiagnosticOutcome.UNKNOWN,
                     reasonCode = SyncDiagnosticReasons.TRANSPORT_FAILURE,
                 )
-                return patchIds.map {
-                    PushOutcome.DeliveryUnknown(
-                        it,
-                        SyncDiagnosticReasons.TRANSPORT_FAILURE,
-                    )
+                return claimed.associate { record ->
+                    val patchId = record.patch.patchId
+                    patchId to
+                        PushOutcome.DeliveryUnknown(
+                            patchId,
+                            SyncDiagnosticReasons.TRANSPORT_FAILURE,
+                        )
                 }
             }
 
-        val sent = patchIds.toSet()
-        val received = result.outcomes.map { it.patchId }.toSet()
-        if (received != sent) {
+        val claimedIds = claimed.mapTo(mutableSetOf()) { it.patch.patchId }
+        val outcomesByPatchId = result.outcomes.associateBy { it.patchId }
+        val hasUnknownId = result.outcomes.any { it.patchId !in claimedIds }
+        if (hasUnknownId || outcomesByPatchId.size != claimedIds.size) {
             val reasonCode =
-                if (result.outcomes.any { it.patchId !in sent }) {
+                if (hasUnknownId) {
                     SyncDiagnosticReasons.PROTOCOL_FAILURE_UNKNOWN_ID
                 } else {
                     SyncDiagnosticReasons.PROTOCOL_FAILURE_MISSING
@@ -543,11 +542,11 @@ public class PushPhase(
             )
             // An incomplete or unknown-id response is a protocol failure; no outcome
             // from it is trustworthy, so every sent patch remains delivery-unknown.
-            return patchIds.map {
-                PushOutcome.DeliveryUnknown(it, reasonCode)
+            return claimed.associate { record ->
+                val patchId = record.patch.patchId
+                patchId to PushOutcome.DeliveryUnknown(patchId, reasonCode)
             }
         }
-        // Duplicate ids are already rejected by PushBatchResult construction.
-        return result.outcomes
+        return outcomesByPatchId
     }
 }

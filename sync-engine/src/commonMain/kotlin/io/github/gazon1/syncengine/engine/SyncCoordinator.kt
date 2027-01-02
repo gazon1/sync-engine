@@ -28,9 +28,7 @@ public class SyncCoordinator {
      * it when the trigger is done or cancelled, so a cancelled trigger never
      * schedules a cycle of its own.
      */
-    private class Ticket {
-        var cancelled: Boolean = false
-    }
+    private class Ticket
 
     /**
      * The triggers that wait for the next run.
@@ -41,7 +39,7 @@ public class SyncCoordinator {
      */
     private class Pending(
         val key: Any,
-        val tickets: MutableList<Ticket>,
+        val tickets: MutableSet<Ticket>,
     )
 
     // Protects pending trigger registration/removal; never held across cycle code.
@@ -75,50 +73,49 @@ public class SyncCoordinator {
             val current = pending
             val group =
                 if (current == null || current.key != key) {
-                    Pending(key, mutableListOf()).also { pending = it }
+                    Pending(key, mutableSetOf()).also { pending = it }
                 } else {
                     current
                 }
             group.tickets += ticket
         }
 
-        var acquired = false
-        var ran = false
         try {
-            runnerMutex.lock()
-            acquired = true
-            while (true) {
-                val claimed =
-                    stateMutex.withLock {
-                        val current = pending
-                        if (current != null && current.key == key && current.tickets.isNotEmpty()) {
-                            val tickets = current.tickets.toList()
-                            pending = null
-                            tickets
-                        } else {
-                            runnerMutex.unlock()
-                            acquired = false
-                            null
+            return runnerMutex.withLock {
+                var ran = false
+                while (true) {
+                    val claimed =
+                        stateMutex.withLock {
+                            val current = pending
+                            if (
+                                current != null &&
+                                current.key == key &&
+                                current.tickets.isNotEmpty()
+                            ) {
+                                // Detach this set from pending; it is now the runner's
+                                // claimed group and no longer needs a snapshot copy.
+                                val tickets = current.tickets
+                                pending = null
+                                tickets
+                            } else {
+                                null
+                            }
+                        } ?: break
+                    ran = true
+                    try {
+                        cycle()
+                    } catch (expectedFailure: Throwable) {
+                        withContext(NonCancellable) {
+                            requeue(key, claimed, ticket)
                         }
-                    } ?: break
-                ran = true
-                try {
-                    cycle()
-                } catch (expectedFailure: Throwable) {
-                    withContext(NonCancellable) {
-                        requeue(key, claimed, ticket)
+                        throw expectedFailure
                     }
-                    throw expectedFailure
                 }
+                ran
             }
-            return ran
         } finally {
             withContext(NonCancellable) {
                 stateMutex.withLock {
-                    if (acquired) {
-                        runnerMutex.unlock()
-                    }
-                    ticket.cancelled = true
                     val current = pending
                     if (current != null) {
                         current.tickets.remove(ticket)
@@ -137,21 +134,19 @@ public class SyncCoordinator {
      */
     private suspend fun requeue(
         key: Any,
-        claimed: List<Ticket>,
+        claimed: Set<Ticket>,
         owner: Ticket,
     ) {
         stateMutex.withLock {
-            val remaining = claimed.filter { it !== owner && !it.cancelled }
+            // Every ticket here was detached from pending and therefore claimed.
+            // Cancellation after that point cannot remove coordinator-owned work.
+            val remaining = claimed.filterTo(mutableSetOf()) { it !== owner }
             if (remaining.isEmpty()) return@withLock
             val current = pending
             if (current != null && current.key != key) return@withLock
             val group =
-                current ?: Pending(key, mutableListOf()).also { pending = it }
-            for (ticket in remaining) {
-                if (ticket !in group.tickets) {
-                    group.tickets += ticket
-                }
-            }
+                current ?: Pending(key, mutableSetOf()).also { pending = it }
+            group.tickets.addAll(remaining)
         }
     }
 

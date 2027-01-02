@@ -2,6 +2,7 @@ package sample.local.consumer
 
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
+import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncValue
 import io.github.gazon1.syncengine.engine.SyncCycleResult
 import kotlinx.coroutines.test.runTest
@@ -19,6 +20,20 @@ import kotlin.test.assertTrue
  * cursor is committed. Nothing of SingularityApp is involved.
  */
 class LocalConsumerScenarioTest {
+    @Test
+    fun cursorCaptureSeparatesNewLiveScopeFromDeletedScope() =
+        runTest {
+            val scope = SyncScope("owner-local", "profile-local")
+            val session = LocalSession(scope)
+            val cursorStore = LocalCursorStore(session)
+
+            val initial = assertNotNull(cursorStore.capture(scope))
+            assertNull(initial.cursor)
+
+            session.delete()
+            assertNull(cursorStore.capture(scope))
+        }
+
     @Test
     fun localMutationIsPushedAndRemoteEventIsApplied() =
         runTest {

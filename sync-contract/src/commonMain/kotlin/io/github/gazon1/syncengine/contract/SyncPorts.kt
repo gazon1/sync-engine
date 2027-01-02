@@ -240,8 +240,10 @@ public interface SyncStorage {
  */
 public interface SyncCursorStore {
     /**
-     * Captures the current cursor of [scope] together with the lease of the
-     * live scope incarnation, or null when the scope has no cursor yet.
+     * Captures the cursor of a live [scope] together with its live incarnation
+     * lease. A new live scope with no stored cursor returns a checkpoint whose
+     * [CursorCheckpoint.cursor] is null. Returns null only when no live scope
+     * and lease can be captured (for example, the scope was deleted).
      *
      * The captured lease is the guard of the later commit: it has to stay
      * live until the checkpoint is committed.

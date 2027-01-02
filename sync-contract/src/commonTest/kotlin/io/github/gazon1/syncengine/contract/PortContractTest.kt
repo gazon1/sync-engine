@@ -46,6 +46,19 @@ class PortContractTest {
         }
 
     @Test
+    fun newLiveScopeWithoutStoredCursorReturnsNullCursorAndLiveLease() =
+        runTest {
+            val lease = TestLease("new-incarnation")
+            val store = FakeCursorStore(liveLease = lease)
+
+            val checkpoint = assertNotNull(store.capture(testScope))
+
+            assertEquals(testScope, checkpoint.scope)
+            assertNull(checkpoint.cursor)
+            assertSame(lease, checkpoint.lease)
+        }
+
+    @Test
     fun commitWithStaleLeaseAfterScopeRecreationIsRejectedAndDoesNotAdvance() =
         runTest {
             val firstLease = TestLease("inc-1")
@@ -74,7 +87,7 @@ class PortContractTest {
         }
 
     @Test
-    fun captureReturnsNullWhenNoLiveLeaseExists() =
+    fun deletedScopeWithoutLiveLeaseReturnsNoCheckpoint() =
         runTest {
             val store = FakeCursorStore(liveLease = null)
             assertNull(store.capture(testScope))

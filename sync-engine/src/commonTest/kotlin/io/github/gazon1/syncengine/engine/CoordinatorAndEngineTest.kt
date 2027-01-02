@@ -21,6 +21,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SyncCoordinatorTest {
@@ -312,6 +313,140 @@ class SyncEngineTest {
             assertEquals(SyncCycleResult.NoScope, result)
             assertTrue(transport.pushCalls.isEmpty())
             assertEquals(0, store.captureCount)
+        }
+
+    @Test
+    fun liveScopeWithoutStoredCursorStartsPullFromInitialPosition() =
+        runTest {
+            val transport = InMemoryTransport()
+            transport.pullPages.add(PullPage(emptyList(), null, hasMore = false))
+            val store = InMemoryCursorStore(liveLease = TestLease("new-incarnation"))
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, InMemoryStorage(), store, MutableWallClock()),
+                    pullPhase =
+                        PullPhase(
+                            transport,
+                            store,
+                            InMemoryApplier(),
+                            InMemoryStorage(),
+                            MutableWallClock(),
+                        ),
+                )
+
+            val result = assertNotNull(engine.requestSync() as? SyncCycleResult.Ran)
+
+            assertEquals(PullStatus.COMMITTED, assertNotNull(result.pull).status)
+            assertEquals(null, transport.pullCalls.single().first)
+            assertEquals(0, store.commitCount)
+        }
+
+    @Test
+    fun deletedScopeWithoutLeaseCannotBeTreatedAsNewEmptyScope() =
+        runTest {
+            val transport = InMemoryTransport()
+            val store = InMemoryCursorStore(liveLease = null)
+            val diagnostics = RecordingDiagnostics()
+            val engine =
+                SyncEngine(
+                    scopeProvider = InMemoryScopeProvider(testScope),
+                    pushPhase = PushPhase(transport, InMemoryStorage(), store, MutableWallClock()),
+                    pullPhase =
+                        PullPhase(
+                            transport,
+                            store,
+                            InMemoryApplier(),
+                            InMemoryStorage(),
+                            MutableWallClock(),
+                        ),
+                    diagnostics = diagnostics,
+                )
+
+            val result = assertNotNull(engine.requestSync() as? SyncCycleResult.Ran)
+
+            assertEquals(PullStatus.SCOPE_GONE, assertNotNull(result.pull).status)
+            assertTrue(transport.pullCalls.isEmpty())
+            assertTrue(
+                diagnostics.events.any {
+                    it.stage == SyncDiagnosticStage.CYCLE &&
+                        it.outcome == SyncDiagnosticOutcome.FAILED &&
+                        it.reasonCode == SyncDiagnosticReasons.NO_LIVE_LEASE
+                },
+            )
+        }
+
+    @Test
+    fun scopeDisappearingAfterPushReturnsPushAndReportsScopeGone() =
+        runTest {
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1"))
+            storage.seedShadow(shadowRecord(inFlightPatchId = "P1"))
+            val scopeProvider = InMemoryScopeProvider(testScope)
+            val transport = InMemoryTransport()
+            transport.pushHandler = {
+                scopeProvider.current = null
+                PushBatchResult(listOf(PushOutcome.Accepted("P1", 1L)))
+            }
+            val diagnostics = RecordingDiagnostics()
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val engine =
+                SyncEngine(
+                    scopeProvider,
+                    PushPhase(transport, storage, store, MutableWallClock()),
+                    PullPhase(transport, store, InMemoryApplier(), storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val result = assertNotNull(engine.requestSync() as? SyncCycleResult.Ran)
+
+            assertEquals(1, assertNotNull(result.push).accepted)
+            assertNull(result.pull)
+            assertTrue(
+                diagnostics.events.any {
+                    it.stage == SyncDiagnosticStage.CYCLE &&
+                        it.outcome == SyncDiagnosticOutcome.FAILED &&
+                        it.reasonCode == SyncDiagnosticReasons.SCOPE_GONE
+                },
+            )
+            assertTrue(transport.pullCalls.isEmpty())
+        }
+
+    @Test
+    fun scopeChangingAfterPushReturnsPushAndReportsChangedScope() =
+        runTest {
+            val nextScope = SyncScope("owner-next", "profile-next")
+            val storage = InMemoryStorage()
+            storage.seedOutbox(outboxRecord("P1"))
+            storage.seedShadow(shadowRecord(inFlightPatchId = "P1"))
+            val scopeProvider = InMemoryScopeProvider(testScope)
+            val transport = InMemoryTransport()
+            transport.pushHandler = {
+                scopeProvider.current = nextScope
+                PushBatchResult(listOf(PushOutcome.Accepted("P1", 1L)))
+            }
+            val diagnostics = RecordingDiagnostics()
+            val store = InMemoryCursorStore(liveLease = TestLease("inc-1"))
+            val engine =
+                SyncEngine(
+                    scopeProvider,
+                    PushPhase(transport, storage, store, MutableWallClock()),
+                    PullPhase(transport, store, InMemoryApplier(), storage, MutableWallClock()),
+                    diagnostics = diagnostics,
+                )
+
+            val result = assertNotNull(engine.requestSync() as? SyncCycleResult.Ran)
+
+            assertEquals(1, assertNotNull(result.push).accepted)
+            assertNull(result.pull)
+            assertTrue(
+                diagnostics.events.any {
+                    it.stage == SyncDiagnosticStage.CYCLE &&
+                        it.outcome == SyncDiagnosticOutcome.SKIPPED &&
+                        it.reasonCode == SyncDiagnosticReasons.SCOPE_CHANGED
+                },
+            )
+            assertTrue(transport.pullCalls.isEmpty())
         }
 
     @Test

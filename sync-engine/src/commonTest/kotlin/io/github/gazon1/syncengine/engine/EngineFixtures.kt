@@ -75,10 +75,17 @@ internal class ControlledHlcStore : HlcStore {
     val timestamps = mutableMapOf<String, HlcTimestamp>()
     val saveAttempts = mutableListOf<HlcTimestamp>()
     val saveCompletions = mutableListOf<HlcTimestamp>()
+    var loadCount: Int = 0
+    var loadGate: CompletableDeferred<Unit>? = null
     var failure: Throwable? = null
+    val failuresByTimestamp = mutableMapOf<HlcTimestamp, Throwable>()
     var gate: Pair<HlcTimestamp, CompletableDeferred<Unit>>? = null
 
-    override suspend fun load(nodeId: String): HlcTimestamp? = timestamps[nodeId]
+    override suspend fun load(nodeId: String): HlcTimestamp? {
+        loadCount++
+        loadGate?.await()
+        return timestamps[nodeId]
+    }
 
     override suspend fun save(timestamp: HlcTimestamp) {
         saveAttempts += timestamp
@@ -86,6 +93,7 @@ internal class ControlledHlcStore : HlcStore {
         if (gated != null && gated.first == timestamp) {
             gated.second.await()
         }
+        failuresByTimestamp[timestamp]?.let { throw it }
         failure?.let { throw it }
         saveCompletions += timestamp
         timestamps[timestamp.nodeId] = timestamp

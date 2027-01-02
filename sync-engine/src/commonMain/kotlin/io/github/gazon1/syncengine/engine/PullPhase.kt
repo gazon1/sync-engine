@@ -304,10 +304,11 @@ public class PullPhase(
         return progress.result(PullStatus.SCOPE_GONE, SyncDiagnosticReasons.SCOPE_GONE)
     }
 
-    /** The first event that could not be safely applied, paired with its classification. */
+    /** The event that stopped the page, with the one decision already made for it. */
     private data class UnsafeStop(
         val event: SyncEvent,
         val outcome: ApplyOutcome,
+        val decision: PullEventDecision,
     )
 
     /** What one page of events cost, and where the page stopped. */
@@ -346,21 +347,21 @@ public class PullPhase(
                 reasonCode = decision.diagnosticReason,
             )
             if (!decision.advancesCursor) {
-                return PageOutcome(applied, dropped, UnsafeStop(event, effective))
+                return PageOutcome(applied, dropped, UnsafeStop(event, effective, decision))
             }
         }
         return PageOutcome(applied, dropped, null)
     }
 
     /**
-     * The classification of one applied event.
+     * The effective outcome of one applied event.
      *
      * An applied event also refreshes the confirmed shadow state, and so does
      * a superseded one: the state of a superseded event is already in the
      * local state, and the confirmed state of the server has to follow it. The
      * refresh can fail in exactly one way that matters here: the scope is
      * gone. A scope that is gone is a scope that cannot hold anything, so the
-     * event is classified as [ApplyOutcome.ScopeGone] and the pull stops
+     * effective outcome becomes [ApplyOutcome.ScopeGone] and the pull stops
      * without committing.
      */
     private suspend fun confirmIfNeeded(
@@ -430,6 +431,7 @@ public class PullPhase(
         progress: PullProgress,
     ): PullResult {
         val unsafe = stop.outcome
+        val decision = stop.decision
         // Unsafe event: the cursor holds at the last safe checkpoint. The safe
         // events earlier in this page were applied but not committed; they
         // replay idempotently on the next pull.
@@ -473,11 +475,11 @@ public class PullPhase(
                 reporter.record(
                     SyncDiagnosticStage.COMMIT,
                     SyncDiagnosticOutcome.HELD,
-                    reasonCode = unsafe.pullDecision().diagnosticReason,
+                    reasonCode = decision.diagnosticReason,
                 )
                 PullStatus.HELD
             }
-        return progress.result(status, unsafe.pullDecision().resultReason)
+        return progress.result(status, decision.resultReason)
     }
 
     private suspend fun commitCursor(
@@ -529,7 +531,7 @@ private data class PullEventDecision(
     val dropped: Boolean,
     val diagnosticOutcome: SyncDiagnosticOutcome,
     val diagnosticReason: String,
-    val resultReason: String,
+    val resultReason: String?,
 )
 
 private fun ApplyOutcome.pullDecision(): PullEventDecision =
@@ -541,7 +543,7 @@ private fun ApplyOutcome.pullDecision(): PullEventDecision =
                 false,
                 SyncDiagnosticOutcome.SUCCEEDED,
                 SyncDiagnosticReasons.APPLIED,
-                "safe",
+                null,
             )
         }
 
@@ -552,7 +554,7 @@ private fun ApplyOutcome.pullDecision(): PullEventDecision =
                 false,
                 SyncDiagnosticOutcome.SUPERSEDED,
                 SyncDiagnosticReasons.SUPERSEDED,
-                "safe",
+                null,
             )
         }
 
@@ -563,7 +565,7 @@ private fun ApplyOutcome.pullDecision(): PullEventDecision =
                 true,
                 SyncDiagnosticOutcome.SKIPPED,
                 SyncDiagnosticReasons.SKIPPED,
-                "safe",
+                null,
             )
         }
 

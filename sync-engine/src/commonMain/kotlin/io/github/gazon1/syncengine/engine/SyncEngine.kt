@@ -84,11 +84,11 @@ public class SyncEngine(
         // The coordinator runs the cycle at most once for this request; the
         // execution is null when the request was coalesced into a cycle another
         // caller was already running.
-        var execution: CycleExecution? = null
+        var execution: SyncCycleResult? = null
         coordinator.requestCycle(scope) { execution = runCycle(scope) }
 
-        val cycle = execution ?: return coalesced()
-        if (cycle == CycleExecution.NoScope) {
+        val result = execution ?: return coalesced()
+        if (result == SyncCycleResult.NoScope) {
             cycleReporter(null).record(
                 SyncDiagnosticStage.COORDINATION,
                 SyncDiagnosticOutcome.SKIPPED,
@@ -96,9 +96,7 @@ public class SyncEngine(
             )
             return SyncCycleResult.NoScope
         }
-        if (cycle == CycleExecution.ScopeChanged) return coalesced()
-        val completed = cycle as CycleExecution.Completed
-        return SyncCycleResult.Ran(completed.push, completed.pull, completed.durationNanos)
+        return if (result == SyncCycleResult.Coalesced) coalesced() else result
     }
 
     /** The result of a request that was coalesced into another cycle. */
@@ -118,7 +116,7 @@ public class SyncEngine(
      * emitted before the phases run, the end event carries the outcome of the
      * cycle and its measured duration.
      */
-    private suspend fun runCycle(scope: SyncScope): CycleExecution {
+    private suspend fun runCycle(scope: SyncScope): SyncCycleResult {
         val cycleId = nextCycleId()
         val reporter = cycleReporter(cycleId)
         val cycleStart = monotonicClock?.nowNanos()
@@ -156,13 +154,7 @@ public class SyncEngine(
             reasonCode = execution.reason,
             durationNanos = duration,
         )
-        return when (execution) {
-            CycleExecution.NoScope,
-            CycleExecution.ScopeChanged,
-            -> execution
-
-            is CycleExecution.Completed -> execution.copy(durationNanos = duration)
-        }
+        return execution.toResult(duration)
     }
 
     /**
@@ -186,48 +178,20 @@ public class SyncEngine(
 
         val checkpoint = pullPhase.captureCheckpoint(scope)
         if (checkpoint == null) {
-            return CycleExecution.Completed(
-                push = null,
-                pull =
-                    PullResult(
-                        PullStatus.SCOPE_GONE,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SyncDiagnosticReasons.NO_LIVE_LEASE,
-                    ),
-                outcome = SyncDiagnosticOutcome.FAILED,
-                reason = SyncDiagnosticReasons.NO_LIVE_LEASE,
-            )
+            return CycleExecution.NoCheckpoint
         }
 
         val push = pushPhase.runWithLease(scope, checkpoint.lease, cycleId)
         val scopeAfterPush = scopeProvider.currentScope()
         if (scopeAfterPush == null) {
-            return CycleExecution.Completed(
-                push = push,
-                pull = null,
-                outcome = SyncDiagnosticOutcome.FAILED,
-                reason = SyncDiagnosticReasons.SCOPE_GONE,
-            )
+            return CycleExecution.ScopeGoneAfterPush(push)
         }
         if (scopeAfterPush != scope) {
-            return CycleExecution.Completed(
-                push = push,
-                pull = null,
-                outcome = SyncDiagnosticOutcome.SKIPPED,
-                reason = SyncDiagnosticReasons.SCOPE_CHANGED,
-            )
+            return CycleExecution.ScopeChangedAfterPush(push)
         }
 
         val pull = pullPhase.run(scope, checkpoint, cycleId)
-        return CycleExecution.Completed(
-            push = push,
-            pull = pull,
-            outcome = SyncDiagnosticOutcome.SUCCEEDED,
-            reason = null,
-        )
+        return CycleExecution.Completed(push, pull)
     }
 
     /**
@@ -251,14 +215,72 @@ public class SyncEngine(
             override val reason = SyncDiagnosticReasons.SCOPE_CHANGED
         }
 
+        data object NoCheckpoint : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.FAILED
+            override val reason = SyncDiagnosticReasons.NO_LIVE_LEASE
+        }
+
+        data class ScopeGoneAfterPush(
+            val push: PushSummary,
+        ) : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.FAILED
+            override val reason = SyncDiagnosticReasons.SCOPE_GONE
+        }
+
+        data class ScopeChangedAfterPush(
+            val push: PushSummary,
+        ) : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SKIPPED
+            override val reason = SyncDiagnosticReasons.SCOPE_CHANGED
+        }
+
         data class Completed(
-            val push: PushSummary?,
-            val pull: PullResult?,
-            override val outcome: SyncDiagnosticOutcome,
-            override val reason: String?,
-            val durationNanos: Long? = null,
-        ) : CycleExecution
+            val push: PushSummary,
+            val pull: PullResult,
+        ) : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SUCCEEDED
+            override val reason: String? = null
+        }
     }
+
+    private fun CycleExecution.toResult(durationNanos: Long?): SyncCycleResult =
+        when (this) {
+            CycleExecution.NoScope -> {
+                SyncCycleResult.NoScope
+            }
+
+            CycleExecution.ScopeChanged -> {
+                SyncCycleResult.Coalesced
+            }
+
+            CycleExecution.NoCheckpoint -> {
+                SyncCycleResult.Ran(
+                    push = null,
+                    pull =
+                        PullResult(
+                            PullStatus.SCOPE_GONE,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SyncDiagnosticReasons.NO_LIVE_LEASE,
+                        ),
+                    durationNanos = durationNanos,
+                )
+            }
+
+            is CycleExecution.ScopeGoneAfterPush -> {
+                SyncCycleResult.Ran(push, null, durationNanos)
+            }
+
+            is CycleExecution.ScopeChangedAfterPush -> {
+                SyncCycleResult.Ran(push, null, durationNanos)
+            }
+
+            is CycleExecution.Completed -> {
+                SyncCycleResult.Ran(push, pull, durationNanos)
+            }
+        }
 
     private fun cycleReporter(cycleId: String?): SyncDiagnosticsReporter =
         SyncDiagnosticsReporter(diagnostics, cycleId, monotonicClock)

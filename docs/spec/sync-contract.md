@@ -284,6 +284,7 @@ Rules:
 7. hasMore causes another fetch from the newly committed cursor; never commit a cursor covering an unsafe/unprocessed suffix.
 8. Request cursor and page cursor are different things and never share a meaning.
    - The REQUEST cursor (`SyncTransport.pull(cursor, ...)`) is null only when the adapter has no stored cursor for the scope. Null there is the adapter's authoritative initial position and never an error: Sing stores the cursor as an LSN per scope and reads `last_lsn = 0` for a scope that never synced, so the null request cursor is Sing's "from the beginning" position. The engine passes the captured cursor to the transport unchanged.
+   - `SyncCursorStore.capture(scope)` returns null only when it cannot capture a live scope lease. A live scope with no stored cursor returns a `CursorCheckpoint` with that live lease and `cursor == null`; a deleted scope is never represented as a new empty cursor.
    - The RESPONSE cursor (`PullPage.nextCursor`) is null only when the page advances nothing. It never means "initial position" and never means "no stored cursor".
    - The engine never derives a cursor from `SyncEvent` content and never mints a cursor value of its own; the consumer transport adapter translates the authoritative server page position into `nextCursor`.
 

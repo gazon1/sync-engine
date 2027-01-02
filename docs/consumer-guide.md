@@ -284,8 +284,10 @@ The required atomicity and liveness:
 
 ### The cursor store
 
-`capture` pairs the current cursor of the scope with the lease that is live at that
-moment. `commit` advances the cursor **only** when the lease of the checkpoint is still
+For a live scope, `capture` returns a checkpoint with its live lease. If the scope has
+never committed a cursor, the checkpoint's `cursor` is null; this is the normal initial
+position. `capture` returns null only when the scope has no live lease, such as after
+deletion. `commit` advances the cursor **only** when the lease of the checkpoint is still
 the live lease of the scope. The engine reuses the captured checkpoint for the commit of
 the cycle, so a scope that was deleted or recreated in between makes the commit fail, and
 the pull phase reports `SCOPE_GONE` instead of advancing the cursor of a new scope.
