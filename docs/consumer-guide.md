@@ -373,7 +373,9 @@ stable client-side patch id is the *precondition* for server-side deduplication,
 substitute for it: a server that applies the business mutation and crashes before it records
 the deduplication state applies the patch twice on the retry, whatever the client did. The
 library therefore claims retry identity and guarded local settlement, and claims nothing
-about how many times the server applied a patch.
+about how many times the server applied a patch. Even with a deduplicating server, that
+protection is bounded by the server's retention horizon: a request that arrives after the
+retention period is outside the deduplication guarantee.
 
 ### What the transport adapter must do
 
@@ -401,7 +403,7 @@ not of this library.
 | Atomicity | Commit the deduplication record and its result atomically with the business mutation. |
 | Replay | A replay of the same patch identity with the same payload returns the original result and does not reapply the mutation. |
 | Identity reuse | A reuse of a patch identity with a different payload is a deterministic protocol error. |
-| Retention | Retain the deduplication state for at least the maximum supported client retry and recovery horizon. |
+| Retention | Retain the deduplication state for at least the maximum supported client retry and recovery horizon, so that a repeated operation within that horizon does not cause a second application. The guarantee ends with the horizon: a request that arrives after the retention period is outside it, and the concrete duration is the consumer/server's decision. |
 
 ### Where the evidence lives
 
