@@ -137,7 +137,7 @@ class DiagnosticsAndTimeTest {
 
     private fun engine(
         cycle: Cycle,
-        diagnostics: SyncDiagnostics = cycle.diagnostics,
+        diagnostics: SyncDiagnostics? = cycle.diagnostics,
         maxPullPages: Int = 100,
         useMonotonicClock: Boolean = true,
     ) = SyncEngine(
@@ -279,6 +279,61 @@ class DiagnosticsAndTimeTest {
         }
 
     @Test
+    fun successfulPushReportsClaimTransportBatchAndAggregateDurations() =
+        runTest {
+            val cycle = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+
+            val result = engine(cycle).requestSync() as SyncCycleResult.Ran
+
+            assertEquals(1, result.push?.accepted)
+            assertDuration(cycle, SyncDiagnosticStage.CLAIM, SyncDiagnosticOutcome.SUCCEEDED)
+            assertDuration(cycle, SyncDiagnosticStage.TRANSPORT, SyncDiagnosticOutcome.SUCCEEDED)
+            assertDuration(cycle, SyncDiagnosticStage.SETTLE, SyncDiagnosticOutcome.SUCCEEDED)
+            assertTrue(
+                (
+                    measuredEvent(cycle, SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.SUCCEEDED)
+                        .durationNanos ?: -1L
+                ) > 0L,
+            )
+            assertOneAggregatePushTerminal(cycle, SyncDiagnosticOutcome.SUCCEEDED)
+        }
+
+    @Test
+    fun multiplePullPagesHaveIndependentFetchAndValidationDurations() =
+        runTest {
+            val cycle = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+            cycle.transport.pullPages.clear()
+            cycle.transport.pullPages.add(
+                PullPage(listOf(testEvent("e1")), SyncCursor("c1"), hasMore = true),
+            )
+            cycle.transport.pullPages.add(
+                PullPage(listOf(testEvent("e2")), SyncCursor("c2"), hasMore = false),
+            )
+
+            val result = engine(cycle).requestSync() as SyncCycleResult.Ran
+
+            assertEquals(PullStatus.COMMITTED, result.pull?.status)
+            assertEquals(
+                listOf(10L, 10L),
+                cycle.diagnostics.events
+                    .filter { it.stage == SyncDiagnosticStage.FETCH }
+                    .map { it.durationNanos },
+            )
+            assertEquals(
+                listOf(10L, 10L),
+                cycle.diagnostics.events
+                    .filter { it.stage == SyncDiagnosticStage.VALIDATE }
+                    .map { it.durationNanos },
+            )
+            assertTrue(
+                (
+                    measuredEvent(cycle, SyncDiagnosticStage.PULL, SyncDiagnosticOutcome.SUCCEEDED)
+                        .durationNanos ?: -1L
+                ) > 0L,
+            )
+        }
+
+    @Test
     fun anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult() =
         runTest {
             val cycle = cycleWithWork()
@@ -300,6 +355,31 @@ class DiagnosticsAndTimeTest {
             assertEquals(1, cycle.transport.pullCalls.size)
             assertEquals(1, cycle.store.commitCount)
             assertTrue("P1" !in cycle.storage.outbox)
+        }
+
+    @Test
+    fun observerFailureOnPullTerminalDoesNotChangeTheCompletedPull() =
+        runTest {
+            val cycle = cycleWithWork()
+            val terminalPullAttempts = mutableListOf<SyncDiagnosticEvent>()
+            val observer =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent) {
+                        if (event.stage == SyncDiagnosticStage.PULL &&
+                            event.outcome != SyncDiagnosticOutcome.STARTED
+                        ) {
+                            terminalPullAttempts += event
+                            throw IllegalStateException("terminal observer failed")
+                        }
+                    }
+                }
+
+            val result = engine(cycle, observer).requestSync() as SyncCycleResult.Ran
+
+            assertEquals(PullStatus.COMMITTED, result.pull?.status)
+            assertEquals(1, terminalPullAttempts.size)
+            assertEquals(SyncDiagnosticOutcome.SUCCEEDED, terminalPullAttempts.single().outcome)
+            assertEquals(SyncCursor("c1"), cycle.store.committed)
         }
 
     @Test
@@ -719,6 +799,80 @@ class DiagnosticsAndTimeTest {
         }
 
     @Test
+    fun applyCancellationAndShadowConfirmationFailureKeepPullOutcomesExact() =
+        runTest {
+            val cancelled = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+            val cancellation = CancellationException("apply cancelled")
+            cancelled.applier.onApply = { throw cancellation }
+
+            val thrown =
+                kotlin.test.assertFailsWith<CancellationException> {
+                    engine(cancelled).requestSync()
+                }
+
+            assertTrue(thrown === cancellation)
+            assertDuration(
+                cancelled,
+                SyncDiagnosticStage.APPLY,
+                SyncDiagnosticOutcome.CANCELLED,
+                "e1",
+            )
+            assertTrue(
+                (
+                    measuredEvent(
+                        cancelled,
+                        SyncDiagnosticStage.PULL,
+                        SyncDiagnosticOutcome.CANCELLED,
+                    ).durationNanos ?: -1L
+                ) > 0L,
+            )
+            assertEquals(null, cancelled.store.committed)
+
+            val failed = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+            val primaryFailure = IllegalStateException("shadow confirmation failed")
+            failed.storage.beforeConfirm = { throw primaryFailure }
+
+            val applyFailure =
+                kotlin.test.assertFailsWith<IllegalStateException> {
+                    engine(failed).requestSync()
+                }
+
+            assertTrue(applyFailure === primaryFailure)
+            assertDuration(failed, SyncDiagnosticStage.APPLY, SyncDiagnosticOutcome.FAILED, "e1")
+            assertTrue(
+                (
+                    measuredEvent(failed, SyncDiagnosticStage.PULL, SyncDiagnosticOutcome.FAILED)
+                        .durationNanos ?: -1L
+                ) > 0L,
+            )
+            assertEquals(null, failed.store.committed)
+        }
+
+    @Test
+    fun commitCancellationKeepsCursorUnadvancedAndReportsBothBoundaries() =
+        runTest {
+            val cycle = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+            val cancellation = CancellationException("commit cancelled")
+            cycle.store.commitThrows = cancellation
+
+            val thrown =
+                kotlin.test.assertFailsWith<CancellationException> {
+                    engine(cycle).requestSync()
+                }
+
+            assertTrue(thrown === cancellation)
+            assertDuration(cycle, SyncDiagnosticStage.COMMIT, SyncDiagnosticOutcome.CANCELLED)
+            assertTrue(
+                (
+                    measuredEvent(cycle, SyncDiagnosticStage.PULL, SyncDiagnosticOutcome.CANCELLED)
+                        .durationNanos ?: -1L
+                ) > 0L,
+            )
+            assertEquals(null, cycle.store.committed)
+            assertEquals(1, cycle.store.commitCount)
+        }
+
+    @Test
     fun invalidPageFailedCommitPageLimitAndScopeLossHaveMeasuredPullTerminals() =
         runTest {
             val invalid = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
@@ -773,6 +927,31 @@ class DiagnosticsAndTimeTest {
                 measuredEvent(scopeLoss, SyncDiagnosticStage.PULL, SyncDiagnosticOutcome.FAILED)
             assertEquals("scope-gone", scopeTerminal.reasonCode)
             assertTrue((scopeTerminal.durationNanos ?: -1L) > 0L)
+
+            val lostBeforeCommit =
+                cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+            lostBeforeCommit.applier.onApply = {
+                lostBeforeCommit.store.liveLease = TestLease("new-incarnation")
+            }
+            val lostResult = engine(lostBeforeCommit).requestSync() as SyncCycleResult.Ran
+            assertEquals(PullStatus.SCOPE_GONE, lostResult.pull?.status)
+            assertEquals(null, lostBeforeCommit.store.committed)
+            assertEquals(
+                SyncDiagnosticReasons.SCOPE_GONE,
+                measuredEvent(
+                    lostBeforeCommit,
+                    SyncDiagnosticStage.SCOPE,
+                    SyncDiagnosticOutcome.FAILED,
+                ).reasonCode,
+            )
+            assertEquals(
+                SyncDiagnosticReasons.SCOPE_GONE,
+                measuredEvent(
+                    lostBeforeCommit,
+                    SyncDiagnosticStage.PULL,
+                    SyncDiagnosticOutcome.FAILED,
+                ).reasonCode,
+            )
         }
 
     @Test
@@ -784,6 +963,16 @@ class DiagnosticsAndTimeTest {
 
             assertTrue(cycle.diagnostics.events.isNotEmpty())
             assertTrue(cycle.diagnostics.events.all { it.durationNanos == null })
+        }
+
+    @Test
+    fun cycleResultKeepsItsDurationWhenNoDiagnosticsObserverIsConfigured() =
+        runTest {
+            val cycle = cycleWithWork(monotonic = MutableMonotonicClock(stepPerCall = 10L))
+
+            val result = engine(cycle, diagnostics = null).requestSync() as SyncCycleResult.Ran
+
+            assertTrue((result.durationNanos ?: -1L) > 0L)
         }
 
     @Test

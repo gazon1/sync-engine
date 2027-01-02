@@ -324,6 +324,13 @@ public class PullPhase(
                         val committed = commitCursor(checkpoint, nextCursor!!, reporter)
                         if (!committed) {
                             val stale = !cursorStore.isLeaseCurrent(scope, lease)
+                            if (stale) {
+                                reporter.record(
+                                    SyncDiagnosticStage.SCOPE,
+                                    SyncDiagnosticOutcome.FAILED,
+                                    reasonCode = SyncDiagnosticReasons.SCOPE_GONE,
+                                )
+                            }
                             return PullResult(
                                 if (stale) PullStatus.SCOPE_GONE else PullStatus.HELD,
                                 received,

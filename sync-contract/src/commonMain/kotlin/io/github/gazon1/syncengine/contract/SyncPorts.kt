@@ -315,7 +315,7 @@ public interface SyncDiagnostics {
      * Receives one typed event.
      *
      * The call must not block and must not trigger sync work; the engine
-     * isolates an ordinary [Exception] of the observer and counts it, so a
+     * isolates an ordinary [Exception] of the observer, so a
      * failing observer cannot change the result of the operation nor mask the
      * failure the operation was already reporting. A fatal [Error] is not
      * suppressed.

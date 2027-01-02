@@ -83,8 +83,6 @@ public class SyncEngine(
             return SyncCycleResult.NoScope
         }
 
-        val clock = monotonicClock
-
         var pushSummary: PushSummary? = null
         var pullResult: PullResult? = null
         var executed = false
@@ -97,9 +95,9 @@ public class SyncEngine(
             coordinator.requestCycle(scope) {
                 val cycleId = nextCycleId()
                 val reporter = cycleReporter(cycleId)
-                val cycleStart = clock?.nowNanos()
                 reporter.record(SyncDiagnosticStage.COORDINATION, SyncDiagnosticOutcome.STARTED)
                 reporter.record(SyncDiagnosticStage.CYCLE, SyncDiagnosticOutcome.STARTED)
+                val cycleStart = reporter.startTiming()
                 cycleOutcome = SyncDiagnosticOutcome.SUCCEEDED
                 try {
                     val currentScope = scopeProvider.currentScope()

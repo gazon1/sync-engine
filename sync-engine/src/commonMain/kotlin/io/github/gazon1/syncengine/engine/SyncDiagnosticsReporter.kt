@@ -62,8 +62,8 @@ internal class SyncDiagnosticsReporter(
         }
     }
 
-    /** Starts diagnostic timing only when there is an observer to receive it. */
-    fun startTiming(): Long? = if (observer == null) null else monotonicClock?.nowNanos()
+    /** Starts timing from the injected monotonic clock when one is available. */
+    fun startTiming(): Long? = monotonicClock?.nowNanos()
 
     /**
      * Runs one operation whose ordinary failure is reported as [failureReason].
@@ -115,7 +115,6 @@ internal class SyncDiagnosticsReporter(
      * and the result is never negative.
      */
     fun elapsedSince(startedNanos: Long?): Long? {
-        if (observer == null) return null
         val start = startedNanos ?: return null
         val clock = monotonicClock ?: return null
         val elapsed = clock.nowNanos() - start
