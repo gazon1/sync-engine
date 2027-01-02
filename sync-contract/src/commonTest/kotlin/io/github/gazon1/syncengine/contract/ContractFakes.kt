@@ -35,7 +35,6 @@ internal class RecordingStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> = claimResult
 

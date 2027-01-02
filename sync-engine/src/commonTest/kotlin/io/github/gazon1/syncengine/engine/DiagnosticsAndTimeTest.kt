@@ -214,6 +214,26 @@ class DiagnosticsAndTimeTest {
         }
 
     @Test
+    fun observerCancellationIsNotSuppressedAsAnOrdinaryFailure() =
+        runTest {
+            val cycle = cycleWithWork()
+            val cancellation = CancellationException("observer cancelled")
+            val cancellingObserver =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent): Unit = throw cancellation
+                }
+
+            val thrown =
+                kotlin.test.assertFailsWith<CancellationException> {
+                    engine(cycle, cancellingObserver).requestSync()
+                }
+
+            assertTrue(thrown === cancellation)
+            assertTrue(cycle.transport.pushCalls.isEmpty())
+            assertTrue(cycle.transport.pullCalls.isEmpty())
+        }
+
+    @Test
     fun anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure() =
         runTest {
             val cycle = cycleWithWork()

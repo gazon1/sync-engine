@@ -930,7 +930,7 @@ public final class io/github/gazon1/syncengine/contract/SyncShadowRecord$Compani
 }
 
 public abstract interface class io/github/gazon1/syncengine/contract/SyncStorage {
-	public abstract fun claimOutbox (Lio/github/gazon1/syncengine/contract/SyncScope;IJZLio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun claimOutbox (Lio/github/gazon1/syncengine/contract/SyncScope;IJLio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun confirmPulledDocument (Lio/github/gazon1/syncengine/contract/SyncScope;Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun enqueueWithShadow (Lio/github/gazon1/syncengine/contract/SyncOutboxRecord;Lio/github/gazon1/syncengine/contract/SyncShadowRecord;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun releaseClaims (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/util/Map;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

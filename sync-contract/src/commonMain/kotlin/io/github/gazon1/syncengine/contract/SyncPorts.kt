@@ -96,22 +96,20 @@ public interface SyncStorage {
     /**
      * Claims up to [limit] pending outbox records for the active push cycle
      * [scope] under [lease]. The adapter must atomically verify [lease] is still
-     * live for [scope] and, when [includeSameOwnerAccountScope] is true, for the
-     * same owner's account scope resolved by the adapter. A stale lease must
+     * live for [scope] and its same-owner account scope. A stale lease must
      * return an empty list and claim nothing.
      *
-     * When account-scope inclusion is requested, pending profile records are
-     * followed by pending same-owner account-scope records in one combined
-     * batch bounded by [limit]. Records of other owners and non-account
-     * profiles of the same owner must never be included. Every returned record
-     * retains its original [SyncOutboxRecord.scope], and returned patch ids
-     * must uniquely identify one outbox record across the mixed batch.
+     * Pending profile records are followed by pending same-owner account-scope
+     * records in one combined batch bounded by [limit]. Records of other owners
+     * and non-account profiles of the same owner must never be included. Every
+     * returned record retains its original [SyncOutboxRecord.scope], and
+     * returned patch ids must uniquely identify one outbox record across the
+     * mixed batch.
      */
     public suspend fun claimOutbox(
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
 
@@ -297,7 +295,7 @@ public interface SyncEventApplier {
  * Receives typed, non-sensitive diagnostics without blocking on I/O.
  * `record` is observational: ordinary [Exception]s thrown by an observer are
  * isolated by the engine and cannot change sync results or mask transport,
- * storage, settlement or cancellation failures; fatal [Error]s are not
+ * storage or settlement failures. Cancellation and fatal [Error]s are not
  * suppressed. Observer calls must not recursively trigger sync work.
  */
 public interface SyncDiagnostics {
@@ -307,7 +305,8 @@ public interface SyncDiagnostics {
      * The call must not block and must not trigger sync work; the engine
      * isolates an ordinary [Exception] of the observer, so a failing observer
      * cannot change the result of the operation nor mask the failure the
-     * operation was already reporting. A fatal [Error] is not suppressed.
+     * operation was already reporting. Cancellation and fatal [Error]s are not
+     * suppressed.
      */
     public fun record(event: SyncDiagnosticEvent)
 }

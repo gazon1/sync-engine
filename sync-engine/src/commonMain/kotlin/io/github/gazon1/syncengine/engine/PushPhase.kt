@@ -179,7 +179,6 @@ public class PushPhase(
                 scope = scope,
                 limit = batchLimit,
                 nowEpochMillis = wallClock.nowEpochMillis(),
-                includeSameOwnerAccountScope = true,
                 lease = lease,
             )
         }

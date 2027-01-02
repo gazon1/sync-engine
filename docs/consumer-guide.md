@@ -229,7 +229,6 @@ interface SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
     suspend fun settlePushOutcomes(
@@ -255,10 +254,10 @@ The required atomicity and liveness:
   local entity mutation, the outbox row and the shadow marker are one transaction. The
   library never calls it for a partial state.
 - **`claimOutbox` verifies the lease atomically.** A stale lease claims nothing and returns
-  an empty list. With `includeSameOwnerAccountScope = true`, the pending profile records
-  are followed by the pending same-owner account-scope records in one combined batch bounded
-  by `limit`; records of other owners and non-account profiles of the same owner are never
-  included. Every returned record keeps its original `scope`.
+  an empty list. Pending profile records are followed by pending same-owner account-scope
+  records in one combined batch bounded by `limit`; records of other owners and non-account
+  profiles of the same owner are never included. Every returned record keeps its original
+  `scope`.
 - **`settlePushOutcomes` verifies the lease atomically and matches the in-flight marker.**
   For every outcome the adapter identifies the shadow by the original record scope and the
   document identity of the outbox record, and compares the shadow's `inFlightPatchId` directly with the outcome's `patchId`; the marker is always the stable patch id. A missing record, a missing shadow or a mismatching marker skips that
@@ -313,10 +312,11 @@ events of a page in the order the server sent them.
 
 ### The clocks
 
-`WallClock` supplies the persisted timestamps: the creation time of an outbox record, the
-timestamp of a dead letter, the physical time of the HLC. `MonotonicClock` supplies the
-elapsed time: the durations of the diagnostics events and the in-process deadlines. A
-monotonic reading is never persisted, and a wall clock jump never changes a duration.
+`WallClock` supplies persisted timestamps: the creation time of an outbox record, the
+timestamp of a dead letter and the physical time of the HLC. `MonotonicClock` supplies
+elapsed time for diagnostics and in-process deadlines. The HLC uses only `WallClock`; code
+measuring elapsed time reads `MonotonicClock` directly. A monotonic reading is never
+persisted, and a wall clock jump never changes a duration.
 
 ## The push cycle
 
@@ -461,6 +461,8 @@ The observer is observational only:
 
 - An ordinary exception of the observer is isolated: it can neither change the result of a
   cycle nor mask a failure the cycle was already reporting.
+- A `CancellationException` from the observer propagates as cancellation; it is not treated
+  as an ordinary observer failure.
 - A fatal error (for example an `AssertionError`) propagates immediately.
 - The observer must not trigger sync work recursively.
 
@@ -486,7 +488,7 @@ Every guarantee links to the test that proves it.
 | The same document id in different scopes never collides. | [`PushPhaseTest.sameDocumentIdInDifferentScopesIsIsolated`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`ScopeLeaseTest.recordsWithSameDocumentIdInDifferentScopesAreNotEqual`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/ScopeLeaseTest.kt) |
 | Two concurrent triggers never run overlapping cycles, and two concurrent pushes never send the same record twice. | [`CoordinatorAndEngineTest.concurrentTriggersCoalesceAndCyclesNeverOverlap`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/CoordinatorAndEngineTest.kt), [`PushCycleBoundaryTest.twoConcurrentPushesNeverSendTheSameRecordTwice`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
 | A record enqueued while a push is in flight belongs to the next cycle. | [`PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
-| The diagnostics of a cycle can never change its outcome. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
+| Ordinary diagnostics exceptions are isolated; cancellation and fatal errors propagate. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.observerCancellationIsNotSuppressedAsAnOrdinaryFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
 
 ## Non-guarantees
 

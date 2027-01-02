@@ -5,6 +5,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import kotlinx.coroutines.CancellationException
 
 /**
  * The narrow diagnostics seam the engine stages write to.
@@ -56,6 +57,8 @@ internal class SyncDiagnosticsReporter(
             )
         try {
             target.record(event)
+        } catch (cancellation: CancellationException) {
+            throw cancellation
         } catch (ignoredObserverFailure: Exception) {
             // The failure is isolated and never reported through the same observer:
             // an observer can never trigger itself recursively.
@@ -96,7 +99,6 @@ internal object SyncDiagnosticReasons {
     const val TRANSPORT_FAILURE: String = "transport-failure"
     const val PROTOCOL_FAILURE_MISSING: String = "protocol-failure:missing-response"
     const val PROTOCOL_FAILURE_UNKNOWN_ID: String = "protocol-failure:unknown-patch-id"
-    const val MISSING_RESPONSE: String = "missing-response"
     const val ACCEPTED: String = "accepted"
     const val CONFLICT: String = "conflict"
     const val TERMINAL_REJECTION: String = "terminal-rejection"

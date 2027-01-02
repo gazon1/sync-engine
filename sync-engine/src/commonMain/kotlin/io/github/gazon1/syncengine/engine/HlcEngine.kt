@@ -2,7 +2,6 @@ package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.HlcStore
 import io.github.gazon1.syncengine.contract.HlcTimestamp
-import io.github.gazon1.syncengine.contract.MonotonicClock
 import io.github.gazon1.syncengine.contract.WallClock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -11,8 +10,8 @@ import kotlinx.coroutines.sync.withLock
  * Owns the HLC ordering/merge algorithm and durable persistence.
  *
  * The node id is consumer-provided and stable. Physical time comes from the
- * [wallClock] and is what gets persisted; the [monotonicClock] is available for
- * elapsed measurement but is never persisted into an HLC.
+ * [wallClock] and is what gets persisted. Elapsed measurement belongs to the
+ * caller's monotonic clock and is separate from HLC generation.
  *
  * Readiness: persisted state is loaded once, on first use or via [awaitReady].
  * Tick/tock serialize the read-modify-write of the local clock and never persist
@@ -22,7 +21,6 @@ public class HlcEngine(
     private val nodeId: String,
     private val store: HlcStore,
     private val wallClock: WallClock,
-    private val monotonicClock: MonotonicClock? = null,
 ) {
     // Protects lazy load and the in-memory read/modify/write of `last`.
     private val mutex = Mutex()
@@ -95,20 +93,6 @@ public class HlcEngine(
         ensureLoaded()
         return mutex.withLock { last }
     }
-
-    /** Elapsed nanos since [sinceNanos] using the monotonic clock; null if none was supplied. */
-    public fun elapsedNanos(sinceNanos: Long): Long? =
-        monotonicClock?.let { it.nowNanos() - sinceNanos }
-
-    /**
-     * The current monotonic reading in nanoseconds, or null when the engine
-     * was created without a monotonic clock.
-     *
-     * Only the difference between two readings is meaningful. The value is
-     * never persisted and never leaves the process: the wall clock remains
-     * the time of the persisted timestamps.
-     */
-    public fun monotonicNowNanos(): Long? = monotonicClock?.nowNanos()
 
     private suspend fun persistForward(timestamp: HlcTimestamp) {
         saveMutex.withLock {

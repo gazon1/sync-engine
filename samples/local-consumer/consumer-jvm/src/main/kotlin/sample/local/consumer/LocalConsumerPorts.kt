@@ -141,7 +141,6 @@ class LocalStorage(
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
         // A stale lease claims nothing.
@@ -151,8 +150,7 @@ class LocalStorage(
                 .filter { record ->
                     record.scope == scope ||
                         (
-                            includeSameOwnerAccountScope &&
-                                record.scope.ownerId == scope.ownerId &&
+                            record.scope.ownerId == scope.ownerId &&
                                 record.scope.profileId.isEmpty()
                         )
                 }.sortedBy { it.createdAtEpochMillis }

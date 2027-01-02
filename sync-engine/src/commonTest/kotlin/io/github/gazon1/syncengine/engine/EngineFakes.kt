@@ -143,7 +143,6 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
         beforeClaim?.invoke()
@@ -162,7 +161,7 @@ internal class InMemoryStorage : SyncStorage {
                 it.scope == scope && it.patch.patchId !in claimed
             }
         val accountBatch =
-            if (includeSameOwnerAccountScope && scope.profileId.isNotEmpty()) {
+            if (scope.profileId.isNotEmpty()) {
                 val accountScope = SyncScope(scope.ownerId, "")
                 outbox.values.filter {
                     it.scope == accountScope && it.patch.patchId !in claimed

@@ -35,7 +35,7 @@ These are design constraints, not optional preferences. Any change affecting one
 
 21. Restart/recovery is deterministic and tested at phase boundaries.
 22. Retry-budget exhaustion, terminal rejection and unreadable inbound remain distinct.
-23. Diagnostics expose outcomes/provenance without credentials, owner/profile identifiers, document ids, payloads or sensitive personal data; correlation ids are opaque and scope-safe. Ordinary observer `Exception` is isolated and cannot change results or mask failures; fatal `Error` propagates.
+23. Diagnostics expose outcomes/provenance without credentials, owner/profile identifiers, document ids, payloads or sensitive personal data; correlation ids are opaque and scope-safe. Ordinary observer `Exception` is isolated and cannot change results or mask failures; `CancellationException` and fatal `Error` propagate.
 24. Wall clock is for persisted timestamps/HLC; monotonic clock is for elapsed duration/deadlines.
 
 ## Compatibility

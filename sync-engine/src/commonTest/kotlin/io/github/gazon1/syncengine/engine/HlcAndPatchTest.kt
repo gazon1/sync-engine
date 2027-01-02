@@ -125,9 +125,8 @@ class HlcEngineTest {
     fun persistedTimestampsUseWallClockNotMonotonic() =
         runTest {
             val wall = MutableWallClock(1_000L, jumpsPerCall = 3_600_000L)
-            val mono = MutableMonotonicClock(0L, stepPerCall = 50L)
             val store = InMemoryHlcStore()
-            val engine = HlcEngine("n1", store, wall, mono)
+            val engine = HlcEngine("n1", store, wall)
 
             val first = engine.tick()
             assertEquals(1_000L, first.physicalTimeMillis)
@@ -136,11 +135,6 @@ class HlcEngineTest {
             val second = engine.tick()
             assertTrue(second.physicalTimeMillis >= 3_601_000L, "was ${second.physicalTimeMillis}")
             assertEquals(second, store.timestamps["n1"])
-
-            // Monotonic elapsed is measured independently in nanos, unaffected by wall jumps.
-            val start = mono.nowNanos()
-            val elapsed = engine.elapsedNanos(start)
-            assertTrue(elapsed != null && elapsed < 1_000_000L, "elapsed=$elapsed")
         }
 
     @Test

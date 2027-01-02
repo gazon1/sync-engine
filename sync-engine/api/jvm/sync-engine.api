@@ -1,10 +1,7 @@
 public final class io/github/gazon1/syncengine/engine/HlcEngine {
-	public fun <init> (Ljava/lang/String;Lio/github/gazon1/syncengine/contract/HlcStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/MonotonicClock;)V
-	public synthetic fun <init> (Ljava/lang/String;Lio/github/gazon1/syncengine/contract/HlcStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/MonotonicClock;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Lio/github/gazon1/syncengine/contract/HlcStore;Lio/github/gazon1/syncengine/contract/WallClock;)V
 	public final fun awaitReady (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun current (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public final fun elapsedNanos (J)Ljava/lang/Long;
-	public final fun monotonicNowNanos ()Ljava/lang/Long;
 	public final fun tick (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun tock (Lio/github/gazon1/syncengine/contract/HlcTimestamp;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }

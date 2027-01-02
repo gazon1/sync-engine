@@ -134,19 +134,19 @@ public class SyncCoordinator {
      */
     private suspend fun requeue(
         key: Any,
-        claimed: Set<Ticket>,
+        claimed: MutableSet<Ticket>,
         owner: Ticket,
     ) {
         stateMutex.withLock {
             // Every ticket here was detached from pending and therefore claimed.
             // Cancellation after that point cannot remove coordinator-owned work.
-            val remaining = claimed.filterTo(mutableSetOf()) { it !== owner }
-            if (remaining.isEmpty()) return@withLock
+            claimed.remove(owner)
+            if (claimed.isEmpty()) return@withLock
             val current = pending
             if (current != null && current.key != key) return@withLock
             val group =
                 current ?: Pending(key, mutableSetOf()).also { pending = it }
-            group.tickets.addAll(remaining)
+            group.tickets.addAll(claimed)
         }
     }
 
