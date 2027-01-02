@@ -228,8 +228,9 @@ What the library guarantees, and what it does not:
   coordinator, not by the moment their scope resolution finishes. A request that
   arrives later wins: a request that resolves after a newer request was processed is
   dropped without touching the pending work of the newer request. A request that finds
-  no active scope is part of that order too - it runs no cycle, and an older request
-  cannot restore the work that was found to be gone.
+  no active scope is part of that order too - it runs no cycle, it drops the pending
+  work of the older requests, and an older request cannot restore the work that was
+  found to be gone.
 - **Independent** engine instances over the same storage are not a supported
   configuration. Two engines do not know about each other, so they can start
   overlapping cycles against the same rows. The library does not serialize them and

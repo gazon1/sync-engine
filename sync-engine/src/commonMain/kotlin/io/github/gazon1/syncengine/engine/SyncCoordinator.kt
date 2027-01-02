@@ -25,8 +25,9 @@ import kotlinx.coroutines.withContext
  * allocated when the request enters the coordinator, before the resolution: the
  * request that entered last is the freshest one, and a request that resolves
  * after a newer request was processed is outdated. An outdated request is
- * dropped without touching the pending work, and so is a request that observed
- * that no scope is active anymore - both advance the order of the processed
+ * dropped without touching the pending work. A request that observed that no
+ * scope is active anymore is the freshest one: it drops the pending work of the
+ * older requests and runs no cycle. Both advance the order of the processed
  * requests, so that an older request cannot restore work that is gone.
  *
  * The single-flight guarantee is local to one coordinator instance. It does not
@@ -95,8 +96,9 @@ public class SyncCoordinator {
      * that moment. A request whose resolution is processed after a newer
      * request was processed is outdated: it is dropped without touching the
      * pending work and without running a cycle. A request that observes that no
-     * scope is active anymore advances the order of the processed requests and
-     * runs no cycle.
+     * scope is active anymore advances the order of the processed requests,
+     * drops the pending work of the older requests and runs no cycle. It does
+     * not cancel a cycle that is already running.
      *
      * An exception or a cancellation of the resolution leaves the coordinator
      * unchanged: it propagates to the caller, no ticket is left behind and the
@@ -116,12 +118,20 @@ public class SyncCoordinator {
         if (scope == null) {
             // No scope is active anymore. The order of the processed requests is
             // advanced, so an older request cannot restore the pending scope
-            // that is gone.
+            // that is gone. The pending work of the older requests is dropped
+            // as well: this request is the freshest one, and the scope of that
+            // work is not active anymore. A cycle that is already running is
+            // not touched, only the work that waits for the runner.
             return stateMutex.withLock {
                 if (sequence < resolvedSequence) {
+                    // A newer request was processed already, so this request is
+                    // outdated. It changes nothing: it neither invalidates the
+                    // pending work of the newer request nor restores its own.
                     SyncCycleOutcome.COALESCED
                 } else {
                     resolvedSequence = sequence
+                    pendingTickets.clear()
+                    pendingKey = null
                     SyncCycleOutcome.SCOPE_GONE
                 }
             }

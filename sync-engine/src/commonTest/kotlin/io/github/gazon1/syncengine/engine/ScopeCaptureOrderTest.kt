@@ -256,6 +256,75 @@ class ScopeCaptureOrderTest {
         }
 
     @Test
+    fun aNewerNoScopeRequestDropsAnAlreadyPendingScopedTrigger() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val firstGate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            // The first request runs a cycle and holds the runner.
+            val first =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { testScope },
+                    ) {
+                        runs++
+                        firstGate.await()
+                    }
+                }
+            runCurrent()
+            assertEquals(1, runs, "the first cycle must be running")
+
+            // The second request registers the trigger of another scope and
+            // waits for the runner.
+            val second =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { otherScope },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+            assertEquals(1, runs, "the second request must wait for the runner")
+
+            // The third request enters the coordinator later and finds no
+            // active scope.
+            val third =
+                async {
+                    coordinator.requestScopedCycle(
+                        resolveCurrentScope = { null },
+                    ) {
+                        runs++
+                    }
+                }
+            runCurrent()
+            assertEquals(
+                SyncCycleOutcome.SCOPE_GONE,
+                third.await(),
+                "the third request must report the missing scope",
+            )
+            assertEquals(1, runs, "the third request must not run a cycle")
+
+            // The running cycle completes. The trigger that the newer request
+            // invalidated must not run.
+            firstGate.complete(Unit)
+            runCurrent()
+
+            assertEquals(
+                SyncCycleOutcome.RAN,
+                first.await(),
+                "the running cycle must complete normally",
+            )
+            assertEquals(
+                SyncCycleOutcome.COALESCED,
+                second.await(),
+                "the invalidated trigger must not run a cycle",
+            )
+            assertEquals(1, runs, "only the first cycle must run")
+        }
+
+    @Test
     fun aSuspendedScopeResolutionDoesNotBlockTheCompletionOfTheRunningCycle() =
         runTest {
             val coordinator = SyncCoordinator()
