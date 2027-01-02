@@ -1,10 +1,11 @@
 package io.github.gazon1.syncengine.contract
 
 /**
- * A captured cursor checkpoint paired with the opaque scope incarnation
- * lease that was live at capture time. The lease is carried unchanged through
- * event application and the conditional cursor commit. It is not serializable
- * because the lease is an opaque consumer-owned token.
+ * A live scope's cursor paired with the opaque incarnation lease that was live
+ * at capture time. [cursor] is null when this live scope has not committed a
+ * cursor yet. Absence of a live scope is represented by `SyncCursorStore.capture`
+ * returning null, never by a checkpoint with a null lease. The lease is carried
+ * unchanged through event application and conditional cursor commit.
  */
 public data class CursorCheckpoint(
     /** The scope the checkpoint belongs to. */

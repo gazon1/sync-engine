@@ -15,7 +15,6 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
-import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
@@ -142,7 +141,6 @@ class LocalStorage(
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
         // A stale lease claims nothing.
@@ -152,8 +150,7 @@ class LocalStorage(
                 .filter { record ->
                     record.scope == scope ||
                         (
-                            includeSameOwnerAccountScope &&
-                                record.scope.ownerId == scope.ownerId &&
+                            record.scope.ownerId == scope.ownerId &&
                                 record.scope.profileId.isEmpty()
                         )
                 }.sortedBy { it.createdAtEpochMillis }
@@ -183,7 +180,6 @@ class LocalStorage(
     override suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
@@ -196,7 +192,7 @@ class LocalStorage(
             if (!session.isLive(lease)) continue
             val key = shadowKey(record.scope, record.patch.documentType, record.patch.documentId)
             val shadow = shadows[key] ?: continue
-            val expectedMarker = expectedInFlightMarkers[patchId]?.value ?: continue
+            val expectedMarker = patchId
             // The shadow must carry the exact in-flight marker of this operation.
             if (shadow.inFlightPatchId != expectedMarker) continue
             when (outcome) {
@@ -243,12 +239,6 @@ class LocalStorage(
             claimed.remove(patchId)
         }
     }
-
-    override suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord? = shadows[shadowKey(scope, documentType, documentId)]
 
     override suspend fun confirmPulledDocument(
         scope: SyncScope,

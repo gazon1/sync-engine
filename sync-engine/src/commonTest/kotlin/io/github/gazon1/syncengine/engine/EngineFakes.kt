@@ -11,7 +11,6 @@ import io.github.gazon1.syncengine.contract.SyncCursorStore
 import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
-import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
@@ -33,7 +32,6 @@ internal data class ShadowKey(
 internal data class SettleCall(
     val scope: SyncScope,
     val outcomes: List<PushOutcome>,
-    val expectedMarkers: Map<String, SyncInFlightMarker>,
     val recordScopes: Map<String, SyncScope>,
     val lease: SyncScopeLease,
 )
@@ -145,7 +143,6 @@ internal class InMemoryStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> {
         beforeClaim?.invoke()
@@ -164,7 +161,7 @@ internal class InMemoryStorage : SyncStorage {
                 it.scope == scope && it.patch.patchId !in claimed
             }
         val accountBatch =
-            if (includeSameOwnerAccountScope && scope.profileId.isNotEmpty()) {
+            if (scope.profileId.isNotEmpty()) {
                 val accountScope = SyncScope(scope.ownerId, "")
                 outbox.values.filter {
                     it.scope == accountScope && it.patch.patchId !in claimed
@@ -184,7 +181,6 @@ internal class InMemoryStorage : SyncStorage {
     override suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
@@ -192,7 +188,6 @@ internal class InMemoryStorage : SyncStorage {
             SettleCall(
                 scope = scope,
                 outcomes = outcomes,
-                expectedMarkers = expectedInFlightMarkers,
                 recordScopes = recordScopes,
                 lease = lease,
             )
@@ -219,12 +214,11 @@ internal class InMemoryStorage : SyncStorage {
                         ),
                     ]
                 }
-            val expectedMarker = expectedInFlightMarkers[patchId]?.value
+            val expectedMarker = patchId
 
             val markerMatches =
                 record != null &&
                     shadow != null &&
-                    expectedMarker != null &&
                     shadow.inFlightPatchId == expectedMarker
 
             if (!markerMatches) {
@@ -318,12 +312,6 @@ internal class InMemoryStorage : SyncStorage {
             }
         }
     }
-
-    override suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord? = shadows[shadowKey(scope, documentType, documentId)]
 
     override suspend fun confirmPulledDocument(
         scope: SyncScope,

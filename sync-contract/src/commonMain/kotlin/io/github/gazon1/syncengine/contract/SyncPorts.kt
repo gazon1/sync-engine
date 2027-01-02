@@ -45,6 +45,17 @@ public interface SyncTransport {
      * engine turns it into a delivery-unknown outcome per patch, so no patch
      * is silently reported as delivered.
      *
+     * The adapter sends [SyncPatch.patchId] unchanged: it never rewrites,
+     * regenerates or coalesces the identity of a patch, and a retry of the
+     * same operation carries the same id. The id is the deduplication identity
+     * of the operation for a server that deduplicates, and the server's
+     * authenticated identity - never [SyncScope.ownerId] or
+     * [SyncScope.profileId] - is the other half of that key. A server that
+     * replays the original result of a duplicate request answers for the
+     * original patch id, and the adapter reports it as the outcome of that
+     * patch. The library provides this retry identity; exactly-once server
+     * application is the server's obligation and is never claimed here.
+     *
      * Cancellation propagates to the caller.
      */
     public suspend fun push(
@@ -85,22 +96,20 @@ public interface SyncStorage {
     /**
      * Claims up to [limit] pending outbox records for the active push cycle
      * [scope] under [lease]. The adapter must atomically verify [lease] is still
-     * live for [scope] and, when [includeSameOwnerAccountScope] is true, for the
-     * same owner's account scope resolved by the adapter. A stale lease must
+     * live for [scope] and its same-owner account scope. A stale lease must
      * return an empty list and claim nothing.
      *
-     * When account-scope inclusion is requested, pending profile records are
-     * followed by pending same-owner account-scope records in one combined
-     * batch bounded by [limit]. Records of other owners and non-account
-     * profiles of the same owner must never be included. Every returned record
-     * retains its original [SyncOutboxRecord.scope], and returned patch ids
-     * must uniquely identify one outbox record across the mixed batch.
+     * Pending profile records are followed by pending same-owner account-scope
+     * records in one combined batch bounded by [limit]. Records of other owners
+     * and non-account profiles of the same owner must never be included. Every
+     * returned record retains its original [SyncOutboxRecord.scope], and
+     * returned patch ids must uniquely identify one outbox record across the
+     * mixed batch.
      */
     public suspend fun claimOutbox(
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
 
@@ -115,30 +124,20 @@ public interface SyncStorage {
      *
      * For each outcome the adapter identifies the shadow by the original
      * [recordScopes][patchId] scope and the documentType/documentId of the
-     * matching outbox record, then compares its in-flight marker against
-     * [expectedInFlightMarkers][patchId].value. The marker of a claimed patch is
-     * always that patch's id, because the engine builds it as
-     * `SyncInFlightMarker(patchId)`, so the adapter must store the claimed patch id
-     * in the shadow's `SyncShadowRecord.inFlightPatchId`. The marker type is publicly
-     * constructible and carries no guarantee of its own, so the adapter compares the
-     * supplied marker against the shadow's stored marker instead of trusting the
-     * supplied value.
-     * The outbox record, shadow and expected marker must all exist and equal the
-     * shadow's in-flight marker exactly; missing or mismatched state skips that
+     * matching outbox record, then compares its in-flight marker with
+     * `PushOutcome.patchId`: the stored marker is the patch id. The outbox
+     * record and shadow must both exist and the marker must equal that id;
+     * missing or mismatched state skips that
      * outcome without changing shadow, outbox, attempt, retry or dead-letter
      * state. Patch ids must uniquely identify one claimed outbox record within a
      * mixed batch.
      *
-     * The two maps answer different questions and must not be mixed up:
-     * [expectedInFlightMarkers] is keyed by the stable operation identity
-     * (`PushOutcome.patchId`) and holds the marker the shadow must carry,
-     * while [recordScopes] is keyed by the same operation identity and holds the
-     * original scope of that outbox record.
+     * [recordScopes] maps the stable operation identity to the original scope
+     * of that outbox record.
      */
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
@@ -157,20 +156,6 @@ public interface SyncStorage {
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
-
-    /**
-     * Loads the shadow record of one document of [scope], or null when the
-     * consumer has no shadow for it.
-     *
-     * The engine uses the shadow as the guard of the in-flight state: a
-     * missing record means the consumer has no confirmed version and no
-     * in-flight marker for that document.
-     */
-    public suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord?
 
     /**
      * Confirms the state the server holds for one pulled document.
@@ -253,8 +238,10 @@ public interface SyncStorage {
  */
 public interface SyncCursorStore {
     /**
-     * Captures the current cursor of [scope] together with the lease of the
-     * live scope incarnation, or null when the scope has no cursor yet.
+     * Captures the cursor of a live [scope] together with its live incarnation
+     * lease. A new live scope with no stored cursor returns a checkpoint whose
+     * [CursorCheckpoint.cursor] is null. Returns null only when no live scope
+     * and lease can be captured (for example, the scope was deleted).
      *
      * The captured lease is the guard of the later commit: it has to stay
      * live until the checkpoint is committed.
@@ -308,7 +295,7 @@ public interface SyncEventApplier {
  * Receives typed, non-sensitive diagnostics without blocking on I/O.
  * `record` is observational: ordinary [Exception]s thrown by an observer are
  * isolated by the engine and cannot change sync results or mask transport,
- * storage, settlement or cancellation failures; fatal [Error]s are not
+ * storage or settlement failures. Cancellation and fatal [Error]s are not
  * suppressed. Observer calls must not recursively trigger sync work.
  */
 public interface SyncDiagnostics {
@@ -316,9 +303,9 @@ public interface SyncDiagnostics {
      * Receives one typed event.
      *
      * The call must not block and must not trigger sync work; the engine
-     * isolates an ordinary [Exception] of the observer and counts it, so a
-     * failing observer cannot change the result of the operation nor mask the
-     * failure the operation was already reporting. A fatal [Error] is not
+     * isolates an ordinary [Exception] of the observer, so a failing observer
+     * cannot change the result of the operation nor mask the failure the
+     * operation was already reporting. Cancellation and fatal [Error]s are not
      * suppressed.
      */
     public fun record(event: SyncDiagnosticEvent)

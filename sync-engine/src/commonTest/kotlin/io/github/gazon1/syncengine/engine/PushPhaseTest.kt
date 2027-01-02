@@ -5,7 +5,6 @@ import io.github.gazon1.syncengine.contract.PushBatchResult
 import io.github.gazon1.syncengine.contract.PushOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
-import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncValue
 import kotlinx.coroutines.CancellationException
@@ -59,7 +58,7 @@ class PushPhaseTest {
     }
 
     @Test
-    fun settlementMarkerMapIsKeyedByOperationIdentityAndCarriesTheClaimedPatchId() =
+    fun settlementScopesAreKeyedByTheSettledPatchIdentity() =
         runTest {
             val storage = InMemoryStorage()
             val transport = InMemoryTransport()
@@ -79,9 +78,6 @@ class PushPhaseTest {
             val settle = storage.settleCalls.single()
             // The key is the stable operation identity; the value is the exact
             // marker the shadow of that patch must carry.
-            assertEquals(setOf("P1", "P2"), settle.expectedMarkers.keys)
-            assertEquals(SyncInFlightMarker("P1"), settle.expectedMarkers["P1"])
-            assertEquals(SyncInFlightMarker("P2"), settle.expectedMarkers["P2"])
             assertEquals(
                 mapOf("P1" to testScope, "P2" to testScope),
                 settle.recordScopes,
@@ -100,7 +96,6 @@ class PushPhaseTest {
             storage.settlePushOutcomes(
                 scope = testScope,
                 outcomes = listOf(PushOutcome.Accepted("P1", 5L)),
-                expectedInFlightMarkers = mapOf("P1" to SyncInFlightMarker("P1")),
                 recordScopes = mapOf("P1" to testScope),
                 lease = TestLease("inc-1"),
             )
@@ -128,7 +123,6 @@ class PushPhaseTest {
 
             assertEquals(1, summary.accepted)
             val settle = storage.settleCalls.single()
-            assertEquals(SyncInFlightMarker("P1"), settle.expectedMarkers["P1"])
             assertTrue(storage.guardedSkips.isEmpty())
             assertTrue("P1" !in storage.outbox)
             val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
@@ -137,23 +131,22 @@ class PushPhaseTest {
         }
 
     @Test
-    fun settlementWithoutMarkerEntryIsSkippedWithoutMutatingState() =
+    fun settlementWithMissingShadowIsSkippedWithoutMutatingState() =
         runTest {
             val storage = InMemoryStorage()
             seedPending(storage, "P1", docId = "doc-1")
+            storage.shadows.clear()
 
             storage.settlePushOutcomes(
                 scope = testScope,
                 outcomes = listOf(PushOutcome.Accepted("P1", 5L)),
-                expectedInFlightMarkers = emptyMap(),
                 recordScopes = mapOf("P1" to testScope),
                 lease = TestLease("inc-1"),
             )
 
             assertEquals(listOf("P1"), storage.guardedSkips)
             assertTrue("P1" in storage.outbox)
-            val shadow = storage.shadows[storage.shadowKey(testScope, "Task", "doc-1")]!!
-            assertEquals("P1", shadow.inFlightPatchId)
+            assertTrue(storage.shadows.isEmpty())
         }
 
     @Test
@@ -187,14 +180,6 @@ class PushPhaseTest {
                 listOf("P1", "P2", "P3"),
                 settled.map { it.patchId },
             )
-            val expectedMarkers =
-                mapOf(
-                    "P1" to SyncInFlightMarker("P1"),
-                    "P2" to SyncInFlightMarker("P2"),
-                    "P3" to SyncInFlightMarker("P3"),
-                )
-            assertEquals(expectedMarkers, storage.settleCalls.single().expectedMarkers)
-
             // Accepted patch removed; retryable/unknown preserved with incremented attempts.
             assertTrue("P1" !in storage.outbox)
             assertTrue("P2" in storage.outbox)
@@ -727,10 +712,6 @@ class PushPhaseTest {
             val settle = storage.settleCalls.single()
             assertEquals(listOf("P1", "P2"), settle.outcomes.map { it.patchId })
             assertTrue(settle.outcomes.all { it is PushOutcome.DeliveryUnknown })
-            assertEquals(
-                mapOf("P1" to SyncInFlightMarker("P1"), "P2" to SyncInFlightMarker("P2")),
-                settle.expectedMarkers,
-            )
 
             assertTrue("P1" in storage.outbox)
             assertTrue("P2" in storage.outbox)
@@ -817,10 +798,6 @@ class PushPhaseTest {
             val settle = storage.settleCalls.single()
             assertEquals(listOf("P1", "P2"), settle.outcomes.map { it.patchId })
             assertTrue(settle.outcomes.all { it is PushOutcome.DeliveryUnknown })
-            assertEquals(
-                mapOf("P1" to SyncInFlightMarker("P1"), "P2" to SyncInFlightMarker("P2")),
-                settle.expectedMarkers,
-            )
 
             assertTrue("P1" in storage.outbox)
             assertTrue("P2" in storage.outbox)
@@ -1890,7 +1867,7 @@ class PushPhaseTest {
                     "A-retry" to testAccountScope,
                     "A-terminal" to testAccountScope,
                 )
-            assertEquals(expectedScopes, storage.settleCalls.single().recordScopes)
+            assertEquals(expectedScopes - "A-terminal", storage.settleCalls.single().recordScopes)
             assertEquals(expectedScopes, storage.releaseScopes.last())
             assertTrue("P-ok" !in storage.outbox)
             assertTrue("A-ok" !in storage.outbox)
@@ -2439,7 +2416,7 @@ class PushPhaseTest {
             val summary = phase(storage, transport).run(testScope)
 
             // Nothing to push: the phase claims nothing and never calls the transport.
-            assertEquals(PushSummary(0, 0, 0, 0, 0), summary)
+            assertEquals(PushSummary(0, 0, 0, 0), summary)
             assertTrue(transport.pushCalls.isEmpty())
             assertTrue(storage.settleCalls.isEmpty())
         }
@@ -2461,7 +2438,7 @@ class PushPhaseTest {
                     MutableWallClock(),
                 ).run(testScope)
 
-            assertEquals(PushSummary(0, 0, 0, 0, 0), summary)
+            assertEquals(PushSummary(0, 0, 0, 0), summary)
             assertTrue(transport.pushCalls.isEmpty())
             // The pending record is untouched: a dead scope loses no work.
             assertTrue("P1" in storage.outbox)

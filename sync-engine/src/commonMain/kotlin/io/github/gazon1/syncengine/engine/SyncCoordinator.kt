@@ -13,22 +13,41 @@ import kotlinx.coroutines.withContext
  * conflated: they do not queue up overlapping mutation cycles and collapse into at
  * most one additional run after the current one finishes. This preserves the
  * "conflated requests" semantics without a generic dependency graph or scheduler.
+ * Once a follow-up is claimed by the active runner, cancellation of the caller
+ * that registered it does not cancel that coordinator-owned cycle.
  *
  * Scope deletion/switch barriers are enforced by the phases via the captured scope
  * incarnation lease and scope-keyed storage; the coordinator only guarantees
  * non-overlap and trigger coalescing.
  */
 public class SyncCoordinator {
-    private class Ticket(
-        val key: Any,
-    ) {
-        var cancelled: Boolean = false
-    }
+    /**
+     * A registered trigger.
+     *
+     * The ticket is the identity of one waiting trigger: the coordinator removes
+     * it when the trigger is done or cancelled, so a cancelled trigger never
+     * schedules a cycle of its own.
+     */
+    private class Ticket
 
+    /**
+     * The triggers that wait for the next run.
+     *
+     * The group carries the key of its triggers: a trigger of another key
+     * supersedes the group, because the work of the old scope must not be run
+     * under the new one.
+     */
+    private class Pending(
+        val key: Any,
+        val tickets: MutableSet<Ticket>,
+    )
+
+    // Protects pending trigger registration/removal; never held across cycle code.
     private val stateMutex = Mutex()
+
+    // Single-flight ownership, independent of the short state transitions above.
     private val runnerMutex = Mutex()
-    private val pendingTickets = mutableListOf<Ticket>()
-    private var pendingKey: Any? = null
+    private var pending: Pending? = null
 
     /**
      * Runs [cycle] as the single active cycle, or conflates this trigger into an
@@ -49,76 +68,85 @@ public class SyncCoordinator {
         key: Any,
         cycle: suspend () -> Unit,
     ): Boolean {
-        val ticket = Ticket(key)
+        val ticket = Ticket()
         stateMutex.withLock {
-            if (pendingKey != key) {
-                pendingTickets.clear()
-            }
-            pendingKey = key
-            pendingTickets += ticket
+            val current = pending
+            val group =
+                if (current == null || current.key != key) {
+                    Pending(key, mutableSetOf()).also { pending = it }
+                } else {
+                    current
+                }
+            group.tickets += ticket
         }
 
-        var acquired = false
-        var ran = false
         try {
-            runnerMutex.lock()
-            acquired = true
-            while (true) {
-                val claimed =
-                    stateMutex.withLock {
-                        if (pendingKey == key && pendingTickets.isNotEmpty()) {
-                            val tickets = pendingTickets.toList()
-                            pendingTickets.clear()
-                            pendingKey = null
-                            tickets
-                        } else {
-                            runnerMutex.unlock()
-                            acquired = false
-                            null
+            return runnerMutex.withLock {
+                var ran = false
+                while (true) {
+                    val claimed =
+                        stateMutex.withLock {
+                            val current = pending
+                            if (
+                                current != null &&
+                                current.key == key &&
+                                current.tickets.isNotEmpty()
+                            ) {
+                                // Detach this set from pending; it is now the runner's
+                                // claimed group and no longer needs a snapshot copy.
+                                val tickets = current.tickets
+                                pending = null
+                                tickets
+                            } else {
+                                null
+                            }
+                        } ?: break
+                    ran = true
+                    try {
+                        cycle()
+                    } catch (expectedFailure: Throwable) {
+                        withContext(NonCancellable) {
+                            requeue(key, claimed, ticket)
                         }
-                    } ?: break
-                ran = true
-                try {
-                    cycle()
-                } catch (expectedFailure: Throwable) {
-                    withContext(NonCancellable) {
-                        requeue(key, claimed, ticket)
+                        throw expectedFailure
                     }
-                    throw expectedFailure
                 }
+                ran
             }
-            return ran
         } finally {
             withContext(NonCancellable) {
                 stateMutex.withLock {
-                    if (acquired) {
-                        runnerMutex.unlock()
-                    }
-                    ticket.cancelled = true
-                    pendingTickets.remove(ticket)
-                    if (pendingTickets.isEmpty()) {
-                        pendingKey = null
+                    val current = pending
+                    if (current != null) {
+                        current.tickets.remove(ticket)
+                        if (current.tickets.isEmpty()) {
+                            pending = null
+                        }
                     }
                 }
             }
         }
     }
 
+    /**
+     * Puts the triggers of a failed cycle back into the pending group, so that
+     * they run after the failed cycle instead of being lost with it.
+     */
     private suspend fun requeue(
         key: Any,
-        claimed: List<Ticket>,
+        claimed: MutableSet<Ticket>,
         owner: Ticket,
     ) {
         stateMutex.withLock {
-            val remaining = claimed.filter { it !== owner && !it.cancelled }
-            if (remaining.isEmpty()) return@withLock
-            if (pendingKey != null && pendingKey != key) return@withLock
-            pendingKey = key
-            for (ticket in remaining) {
-                if (ticket !in pendingTickets) {
-                    pendingTickets += ticket
-                }
-            }
+            // Every ticket here was detached from pending and therefore claimed.
+            // Cancellation after that point cannot remove coordinator-owned work.
+            claimed.remove(owner)
+            if (claimed.isEmpty()) return@withLock
+            val current = pending
+            if (current != null && current.key != key) return@withLock
+            val group =
+                current ?: Pending(key, mutableSetOf()).also { pending = it }
+            group.tickets.addAll(claimed)
         }
     }
 

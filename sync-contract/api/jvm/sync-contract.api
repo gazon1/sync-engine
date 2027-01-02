@@ -91,37 +91,6 @@ public final class io/github/gazon1/syncengine/contract/DeadLetterKind$Companion
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
-public final class io/github/gazon1/syncengine/contract/DocumentDescriptor {
-	public static final field Companion Lio/github/gazon1/syncengine/contract/DocumentDescriptor$Companion;
-	public fun <init> (Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()Ljava/util/Set;
-	public final fun component3 ()Ljava/util/Set;
-	public final fun copy (Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;)Lio/github/gazon1/syncengine/contract/DocumentDescriptor;
-	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/contract/DocumentDescriptor;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Lio/github/gazon1/syncengine/contract/DocumentDescriptor;
-	public fun equals (Ljava/lang/Object;)Z
-	public final fun getDocumentType ()Ljava/lang/String;
-	public final fun getKnownFields ()Ljava/util/Set;
-	public final fun getWritableFields ()Ljava/util/Set;
-	public fun hashCode ()I
-	public fun toString ()Ljava/lang/String;
-}
-
-public final synthetic class io/github/gazon1/syncengine/contract/DocumentDescriptor$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
-	public static final field INSTANCE Lio/github/gazon1/syncengine/contract/DocumentDescriptor$$serializer;
-	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
-	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/gazon1/syncengine/contract/DocumentDescriptor;
-	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
-	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
-	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/gazon1/syncengine/contract/DocumentDescriptor;)V
-	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
-	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
-}
-
-public final class io/github/gazon1/syncengine/contract/DocumentDescriptor$Companion {
-	public final fun serializer ()Lkotlinx/serialization/KSerializer;
-}
-
 public abstract interface class io/github/gazon1/syncengine/contract/HlcStore {
 	public abstract fun load (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun save (Lio/github/gazon1/syncengine/contract/HlcTimestamp;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -728,44 +697,6 @@ public final class io/github/gazon1/syncengine/contract/SyncEventKind$Companion 
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
-public final class io/github/gazon1/syncengine/contract/SyncIdentity {
-	public static final field Companion Lio/github/gazon1/syncengine/contract/SyncIdentity$Companion;
-	public fun <init> (Ljava/lang/String;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;)Lio/github/gazon1/syncengine/contract/SyncIdentity;
-	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/contract/SyncIdentity;Ljava/lang/String;ILjava/lang/Object;)Lio/github/gazon1/syncengine/contract/SyncIdentity;
-	public fun equals (Ljava/lang/Object;)Z
-	public final fun getNodeId ()Ljava/lang/String;
-	public fun hashCode ()I
-	public fun toString ()Ljava/lang/String;
-}
-
-public final synthetic class io/github/gazon1/syncengine/contract/SyncIdentity$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
-	public static final field INSTANCE Lio/github/gazon1/syncengine/contract/SyncIdentity$$serializer;
-	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
-	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lio/github/gazon1/syncengine/contract/SyncIdentity;
-	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
-	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
-	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lio/github/gazon1/syncengine/contract/SyncIdentity;)V
-	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
-	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
-}
-
-public final class io/github/gazon1/syncengine/contract/SyncIdentity$Companion {
-	public final fun serializer ()Lkotlinx/serialization/KSerializer;
-}
-
-public final class io/github/gazon1/syncengine/contract/SyncInFlightMarker {
-	public fun <init> (Ljava/lang/String;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;)Lio/github/gazon1/syncengine/contract/SyncInFlightMarker;
-	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/contract/SyncInFlightMarker;Ljava/lang/String;ILjava/lang/Object;)Lio/github/gazon1/syncengine/contract/SyncInFlightMarker;
-	public fun equals (Ljava/lang/Object;)Z
-	public final fun getValue ()Ljava/lang/String;
-	public fun hashCode ()I
-	public fun toString ()Ljava/lang/String;
-}
-
 public final class io/github/gazon1/syncengine/contract/SyncOutboxRecord {
 	public static final field Companion Lio/github/gazon1/syncengine/contract/SyncOutboxRecord$Companion;
 	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncScope;Lio/github/gazon1/syncengine/contract/SyncPatch;JI)V
@@ -999,12 +930,11 @@ public final class io/github/gazon1/syncengine/contract/SyncShadowRecord$Compani
 }
 
 public abstract interface class io/github/gazon1/syncengine/contract/SyncStorage {
-	public abstract fun claimOutbox (Lio/github/gazon1/syncengine/contract/SyncScope;IJZLio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun claimOutbox (Lio/github/gazon1/syncengine/contract/SyncScope;IJLio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun confirmPulledDocument (Lio/github/gazon1/syncengine/contract/SyncScope;Lio/github/gazon1/syncengine/contract/SyncShadowConfirmation;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun enqueueWithShadow (Lio/github/gazon1/syncengine/contract/SyncOutboxRecord;Lio/github/gazon1/syncengine/contract/SyncShadowRecord;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public abstract fun loadShadow (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun releaseClaims (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/util/Map;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public abstract fun settlePushOutcomes (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun settlePushOutcomes (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/util/List;Ljava/util/Map;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun shelve (Lio/github/gazon1/syncengine/contract/SyncScope;Lio/github/gazon1/syncengine/contract/SyncDeadLetterRecord;Lio/github/gazon1/syncengine/contract/SyncScopeLease;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 

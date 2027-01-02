@@ -24,12 +24,6 @@ class ScopeLeaseTest {
     }
 
     @Test
-    fun identityEqualityIsByNodeId() {
-        assertEquals(SyncIdentity("node-1"), SyncIdentity("node-1"))
-        assertNotEquals(SyncIdentity("node-1"), SyncIdentity("node-2"))
-    }
-
-    @Test
     fun recordsWithSameDocumentIdInDifferentScopesAreNotEqual() {
         val inFirstScope = testShadow(scope = testScope)
         val inOtherScope = testShadow(scope = otherScope)

@@ -5,6 +5,7 @@ import io.github.gazon1.syncengine.contract.PatchOperation
 import io.github.gazon1.syncengine.contract.SyncValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -14,6 +15,34 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class HlcEngineTest {
+    @Test
+    fun concurrentFirstUseLoadsPersistedStateExactlyOnce() =
+        runTest {
+            val store = ControlledHlcStore()
+            val loadGate = CompletableDeferred<Unit>()
+            store.loadGate = loadGate
+            val engine = HlcEngine("n1", store, MutableWallClock(1_000L))
+
+            val first = async { engine.tick() }
+            val second = async { engine.tock(HlcTimestamp(2_000L, 3L, "remote")) }
+            runCurrent()
+            assertEquals(1, store.loadCount)
+
+            loadGate.complete(Unit)
+            val values = listOf(first.await(), second.await())
+
+            assertEquals(1, store.loadCount)
+            assertTrue(values[1].physicalTimeMillis >= values[0].physicalTimeMillis)
+            assertEquals(
+                values.maxWith(
+                    compareBy<HlcTimestamp> {
+                        it.physicalTimeMillis
+                    }.thenBy { it.logicalCounter },
+                ),
+                store.timestamps["n1"],
+            )
+        }
+
     @Test
     fun tickResetsCounterWhenWallAdvancesAndIncrementsWithinSameMillis() =
         runTest {
@@ -96,9 +125,8 @@ class HlcEngineTest {
     fun persistedTimestampsUseWallClockNotMonotonic() =
         runTest {
             val wall = MutableWallClock(1_000L, jumpsPerCall = 3_600_000L)
-            val mono = MutableMonotonicClock(0L, stepPerCall = 50L)
             val store = InMemoryHlcStore()
-            val engine = HlcEngine("n1", store, wall, mono)
+            val engine = HlcEngine("n1", store, wall)
 
             val first = engine.tick()
             assertEquals(1_000L, first.physicalTimeMillis)
@@ -107,11 +135,6 @@ class HlcEngineTest {
             val second = engine.tick()
             assertTrue(second.physicalTimeMillis >= 3_601_000L, "was ${second.physicalTimeMillis}")
             assertEquals(second, store.timestamps["n1"])
-
-            // Monotonic elapsed is measured independently in nanos, unaffected by wall jumps.
-            val start = mono.nowNanos()
-            val elapsed = engine.elapsedNanos(start)
-            assertTrue(elapsed != null && elapsed < 1_000_000L, "elapsed=$elapsed")
         }
 
     @Test
@@ -140,6 +163,87 @@ class HlcEngineTest {
             assertEquals(HlcTimestamp(2_000L, 0L, "n1"), secondResult)
             assertEquals(listOf(firstTimestamp, secondResult), store.saveCompletions)
             assertEquals(secondResult, store.timestamps["n1"])
+        }
+
+    @Test
+    fun concurrentTickAndTockPersistInMonotonicOrderAcrossSuspendedSave() =
+        runTest {
+            val store = ControlledHlcStore()
+            val wall = MutableWallClock(1_000L)
+            val gate = CompletableDeferred<Unit>()
+            val older = HlcTimestamp(1_000L, 0L, "n1")
+            store.gate = older to gate
+            val engine = HlcEngine("n1", store, wall)
+
+            val tick = async { engine.tick() }
+            runCurrent()
+            val tock = async { engine.tock(HlcTimestamp(5_000L, 7L, "remote")) }
+            runCurrent()
+            assertEquals(listOf(older), store.saveAttempts)
+
+            gate.complete(Unit)
+            val tickValue = tick.await()
+            val tockValue = tock.await()
+
+            assertTrue(tockValue.physicalTimeMillis > tickValue.physicalTimeMillis)
+            assertEquals(listOf(tickValue, tockValue), store.saveCompletions)
+            assertEquals(tockValue, store.timestamps["n1"])
+        }
+
+    @Test
+    fun cancellationDuringPersistenceReleasesSaveOrderForNextTimestamp() =
+        runTest {
+            val store = ControlledHlcStore()
+            val gate = CompletableDeferred<Unit>()
+            val older = HlcTimestamp(1_000L, 0L, "n1")
+            store.gate = older to gate
+            val engine = HlcEngine("n1", store, MutableWallClock(1_000L))
+
+            val cancelled = async { engine.tick() }
+            runCurrent()
+            cancelled.cancelAndJoin()
+
+            val next = engine.tick()
+
+            assertEquals(HlcTimestamp(1_000L, 1L, "n1"), next)
+            assertEquals(listOf(older, next), store.saveAttempts)
+            assertEquals(listOf(next), store.saveCompletions)
+            assertEquals(next, store.timestamps["n1"])
+        }
+
+    @Test
+    fun newerSaveFailureDoesNotAllowOlderTimestampToOverwritePersistedState() =
+        runTest {
+            val store = ControlledHlcStore()
+            val gate = CompletableDeferred<Unit>()
+            val older = HlcTimestamp(1_000L, 0L, "n1")
+            store.gate = older to gate
+            val engine = HlcEngine("n1", store, MutableWallClock(1_000L))
+
+            val first = async { engine.tick() }
+            runCurrent()
+            val newer =
+                async {
+                    try {
+                        engine.tick()
+                        null
+                    } catch (failure: IllegalStateException) {
+                        failure
+                    }
+                }
+            runCurrent()
+            val newerValue = HlcTimestamp(1_000L, 1L, "n1")
+            store.failuresByTimestamp[newerValue] = IllegalStateException("newer save failed")
+
+            gate.complete(Unit)
+            assertEquals(older, first.await())
+            assertTrue(newer.await() is IllegalStateException)
+            assertEquals(older, store.timestamps["n1"])
+
+            store.failuresByTimestamp.clear()
+            val retried = engine.tick()
+            assertEquals(HlcTimestamp(1_000L, 2L, "n1"), retried)
+            assertEquals(retried, store.timestamps["n1"])
         }
 
     @Test

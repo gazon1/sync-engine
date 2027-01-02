@@ -4,6 +4,7 @@ import io.github.gazon1.syncengine.contract.MonotonicClock
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeProvider
 import kotlinx.coroutines.CancellationException
 
@@ -80,115 +81,206 @@ public class SyncEngine(
             return SyncCycleResult.NoScope
         }
 
-        val clock = monotonicClock
+        // The coordinator runs the cycle at most once for this request; the
+        // execution is null when the request was coalesced into a cycle another
+        // caller was already running.
+        var execution: SyncCycleResult? = null
+        coordinator.requestCycle(scope) { execution = runCycle(scope) }
 
-        var pushSummary: PushSummary? = null
-        var pullResult: PullResult? = null
-        var executed = false
-        var scopeGone = false
-        var cycleOutcome = SyncDiagnosticOutcome.FAILED
-        var cycleReason: String? = null
-        var cycleDurationNanos: Long? = null
-
-        val ran =
-            coordinator.requestCycle(scope) {
-                val cycleId = nextCycleId()
-                val reporter = cycleReporter(cycleId)
-                val cycleStart = clock?.nowNanos()
-                reporter.record(SyncDiagnosticStage.COORDINATION, SyncDiagnosticOutcome.STARTED)
-                reporter.record(SyncDiagnosticStage.CYCLE, SyncDiagnosticOutcome.STARTED)
-                cycleOutcome = SyncDiagnosticOutcome.SUCCEEDED
-                try {
-                    val currentScope = scopeProvider.currentScope()
-                    if (currentScope == null) {
-                        scopeGone = true
-                        cycleOutcome = SyncDiagnosticOutcome.SKIPPED
-                        cycleReason = SyncDiagnosticReasons.NO_SCOPE
-                        return@requestCycle
-                    }
-                    if (currentScope != scope) {
-                        cycleOutcome = SyncDiagnosticOutcome.SKIPPED
-                        cycleReason = SyncDiagnosticReasons.SCOPE_CHANGED
-                        return@requestCycle
-                    }
-
-                    val checkpoint = pullPhase.captureCheckpoint(scope)
-                    if (checkpoint == null) {
-                        executed = true
-                        pullResult =
-                            PullResult(
-                                PullStatus.SCOPE_GONE,
-                                0,
-                                0,
-                                0,
-                                0,
-                                SyncDiagnosticReasons.NO_LIVE_LEASE,
-                            )
-                        cycleOutcome = SyncDiagnosticOutcome.FAILED
-                        cycleReason = SyncDiagnosticReasons.NO_LIVE_LEASE
-                        return@requestCycle
-                    }
-
-                    executed = true
-                    pushSummary = pushPhase.runWithLease(scope, checkpoint.lease, cycleId)
-                    val scopeAfterPush = scopeProvider.currentScope()
-                    if (scopeAfterPush == null) {
-                        scopeGone = true
-                        cycleOutcome = SyncDiagnosticOutcome.FAILED
-                        cycleReason = SyncDiagnosticReasons.SCOPE_GONE
-                        return@requestCycle
-                    }
-                    if (scopeAfterPush != scope) {
-                        cycleOutcome = SyncDiagnosticOutcome.SKIPPED
-                        cycleReason = SyncDiagnosticReasons.SCOPE_CHANGED
-                        return@requestCycle
-                    }
-                    pullResult = pullPhase.run(scope, checkpoint, cycleId)
-                } catch (cancellation: CancellationException) {
-                    cycleOutcome = SyncDiagnosticOutcome.CANCELLED
-                    cycleReason = SyncDiagnosticReasons.CANCELLED
-                    throw cancellation
-                } catch (expectedFailure: Throwable) {
-                    // The cycle left its body with an exception or an error: the outcome of
-                    // the cycle is FAILED and the original throwable leaves the engine
-                    // unchanged. The reason code is stable and carries no text of the
-                    // throwable, so no adapter detail can leak into the diagnostics.
-                    cycleOutcome = SyncDiagnosticOutcome.FAILED
-                    cycleReason = SyncDiagnosticReasons.CYCLE_FAILURE
-                    throw expectedFailure
-                } finally {
-                    val duration = reporter.elapsedSince(cycleStart)
-                    cycleDurationNanos = duration
-                    reporter.record(
-                        SyncDiagnosticStage.CYCLE,
-                        cycleOutcome,
-                        reasonCode = cycleReason,
-                        durationNanos = duration,
-                    )
-                }
-            }
-        val completed = ran && executed
-
-        if (!completed) {
-            val reason =
-                if (scopeGone && !executed) {
-                    SyncDiagnosticReasons.NO_SCOPE
-                } else {
-                    SyncDiagnosticReasons.COALESCED
-                }
+        val result = execution ?: return coalesced()
+        if (result == SyncCycleResult.NoScope) {
             cycleReporter(null).record(
                 SyncDiagnosticStage.COORDINATION,
                 SyncDiagnosticOutcome.SKIPPED,
-                reasonCode = reason,
+                reasonCode = SyncDiagnosticReasons.NO_SCOPE,
             )
+            return SyncCycleResult.NoScope
+        }
+        return if (result == SyncCycleResult.Coalesced) coalesced() else result
+    }
+
+    /** The result of a request that was coalesced into another cycle. */
+    private fun coalesced(): SyncCycleResult {
+        cycleReporter(null).record(
+            SyncDiagnosticStage.COORDINATION,
+            SyncDiagnosticOutcome.SKIPPED,
+            reasonCode = SyncDiagnosticReasons.COALESCED,
+        )
+        return SyncCycleResult.Coalesced
+    }
+
+    /**
+     * Runs one cycle and reports it.
+     *
+     * The cycle owns its identity and its diagnostics: the start events are
+     * emitted before the phases run, the end event carries the outcome of the
+     * cycle and its measured duration.
+     */
+    private suspend fun runCycle(scope: SyncScope): SyncCycleResult {
+        val cycleId = nextCycleId()
+        val reporter = cycleReporter(cycleId)
+        val cycleStart = monotonicClock?.nowNanos()
+        reporter.record(SyncDiagnosticStage.COORDINATION, SyncDiagnosticOutcome.STARTED)
+        reporter.record(SyncDiagnosticStage.CYCLE, SyncDiagnosticOutcome.STARTED)
+
+        val execution =
+            try {
+                executeCycle(scope, cycleId)
+            } catch (cancellation: CancellationException) {
+                reporter.record(
+                    SyncDiagnosticStage.CYCLE,
+                    SyncDiagnosticOutcome.CANCELLED,
+                    reasonCode = SyncDiagnosticReasons.CANCELLED,
+                    durationNanos = reporter.elapsedSince(cycleStart),
+                )
+                throw cancellation
+            } catch (expectedFailure: Throwable) {
+                // The cycle left its body with an exception or an error: the outcome
+                // of the cycle is FAILED and the original throwable leaves the engine
+                // unchanged. The reason code is stable and carries no text of the
+                // throwable, so no adapter detail can leak into the diagnostics.
+                reporter.record(
+                    SyncDiagnosticStage.CYCLE,
+                    SyncDiagnosticOutcome.FAILED,
+                    reasonCode = SyncDiagnosticReasons.CYCLE_FAILURE,
+                    durationNanos = reporter.elapsedSince(cycleStart),
+                )
+                throw expectedFailure
+            }
+        val duration = reporter.elapsedSince(cycleStart)
+        reporter.record(
+            SyncDiagnosticStage.CYCLE,
+            execution.outcome,
+            reasonCode = execution.reason,
+            durationNanos = duration,
+        )
+        return execution.toResult(duration)
+    }
+
+    /**
+     * The phases of one cycle.
+     *
+     * The scope is revalidated before the push and after it: a scope that
+     * changed or disappeared under the cycle ends the cycle without touching the
+     * state of the new scope.
+     */
+    private suspend fun executeCycle(
+        scope: SyncScope,
+        cycleId: String,
+    ): CycleExecution {
+        val currentScope = scopeProvider.currentScope()
+        if (currentScope == null) {
+            return CycleExecution.NoScope
+        }
+        if (currentScope != scope) {
+            return CycleExecution.ScopeChanged
         }
 
-        return when {
-            completed -> SyncCycleResult.Ran(pushSummary, pullResult, cycleDurationNanos)
-            scopeGone && !executed -> SyncCycleResult.NoScope
-            else -> SyncCycleResult.Coalesced
+        val checkpoint = pullPhase.captureCheckpoint(scope)
+        if (checkpoint == null) {
+            return CycleExecution.NoCheckpoint
+        }
+
+        val push = pushPhase.runWithLease(scope, checkpoint.lease, cycleId)
+        val scopeAfterPush = scopeProvider.currentScope()
+        if (scopeAfterPush == null) {
+            return CycleExecution.ScopeGoneAfterPush(push)
+        }
+        if (scopeAfterPush != scope) {
+            return CycleExecution.ScopeChangedAfterPush(push)
+        }
+
+        val pull = pullPhase.run(scope, checkpoint, cycleId)
+        return CycleExecution.Completed(push, pull)
+    }
+
+    /**
+     * What one cycle did and what it reports.
+     *
+     * The execution is the one representation of the outcome of a cycle: the
+     * phases, the diagnostics and the result of the engine are derived from it,
+     * so no state of a cycle is carried in more than one place.
+     */
+    private sealed interface CycleExecution {
+        val outcome: SyncDiagnosticOutcome
+        val reason: String?
+
+        data object NoScope : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SKIPPED
+            override val reason = SyncDiagnosticReasons.NO_SCOPE
+        }
+
+        data object ScopeChanged : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SKIPPED
+            override val reason = SyncDiagnosticReasons.SCOPE_CHANGED
+        }
+
+        data object NoCheckpoint : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.FAILED
+            override val reason = SyncDiagnosticReasons.NO_LIVE_LEASE
+        }
+
+        data class ScopeGoneAfterPush(
+            val push: PushSummary,
+        ) : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.FAILED
+            override val reason = SyncDiagnosticReasons.SCOPE_GONE
+        }
+
+        data class ScopeChangedAfterPush(
+            val push: PushSummary,
+        ) : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SKIPPED
+            override val reason = SyncDiagnosticReasons.SCOPE_CHANGED
+        }
+
+        data class Completed(
+            val push: PushSummary,
+            val pull: PullResult,
+        ) : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SUCCEEDED
+            override val reason: String? = null
         }
     }
+
+    private fun CycleExecution.toResult(durationNanos: Long?): SyncCycleResult =
+        when (this) {
+            CycleExecution.NoScope -> {
+                SyncCycleResult.NoScope
+            }
+
+            CycleExecution.ScopeChanged -> {
+                SyncCycleResult.Coalesced
+            }
+
+            CycleExecution.NoCheckpoint -> {
+                SyncCycleResult.Ran(
+                    push = null,
+                    pull =
+                        PullResult(
+                            PullStatus.SCOPE_GONE,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SyncDiagnosticReasons.NO_LIVE_LEASE,
+                        ),
+                    durationNanos = durationNanos,
+                )
+            }
+
+            is CycleExecution.ScopeGoneAfterPush -> {
+                SyncCycleResult.Ran(push, null, durationNanos)
+            }
+
+            is CycleExecution.ScopeChangedAfterPush -> {
+                SyncCycleResult.Ran(push, null, durationNanos)
+            }
+
+            is CycleExecution.Completed -> {
+                SyncCycleResult.Ran(push, pull, durationNanos)
+            }
+        }
 
     private fun cycleReporter(cycleId: String?): SyncDiagnosticsReporter =
         SyncDiagnosticsReporter(diagnostics, cycleId, monotonicClock)

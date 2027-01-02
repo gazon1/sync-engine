@@ -77,7 +77,6 @@ class DiagnosticsAndTimeTest {
                 cycle.store,
                 cycle.wall,
                 diagnostics = diagnostics,
-                monotonicClock = cycle.monotonic,
             ),
         pullPhase =
             PullPhase(
@@ -212,6 +211,26 @@ class DiagnosticsAndTimeTest {
             assertEquals(1, cycle.transport.pullCalls.size)
             assertEquals(1, cycle.store.commitCount)
             assertTrue("P1" !in cycle.storage.outbox)
+        }
+
+    @Test
+    fun observerCancellationIsNotSuppressedAsAnOrdinaryFailure() =
+        runTest {
+            val cycle = cycleWithWork()
+            val cancellation = CancellationException("observer cancelled")
+            val cancellingObserver =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent): Unit = throw cancellation
+                }
+
+            val thrown =
+                kotlin.test.assertFailsWith<CancellationException> {
+                    engine(cycle, cancellingObserver).requestSync()
+                }
+
+            assertTrue(thrown === cancellation)
+            assertTrue(cycle.transport.pushCalls.isEmpty())
+            assertTrue(cycle.transport.pullCalls.isEmpty())
         }
 
     @Test

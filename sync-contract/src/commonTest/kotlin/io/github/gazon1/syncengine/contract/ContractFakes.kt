@@ -12,9 +12,7 @@ internal data class ApplyCall(
 
 internal class RecordingStorage : SyncStorage {
     val enqueueCalls: MutableList<Pair<SyncOutboxRecord, SyncShadowRecord>> = mutableListOf()
-    val settleCalls:
-        MutableList<Triple<SyncScope, List<PushOutcome>, Map<String, SyncInFlightMarker>>> =
-        mutableListOf()
+    val settleCalls: MutableList<Pair<SyncScope, List<PushOutcome>>> = mutableListOf()
     val settleRecordScopes: MutableList<Map<String, SyncScope>> = mutableListOf()
     val settleLeases: MutableList<SyncScopeLease> = mutableListOf()
     val releaseCalls: MutableList<Pair<SyncScope, Set<String>>> = mutableListOf()
@@ -24,7 +22,6 @@ internal class RecordingStorage : SyncStorage {
         MutableList<Triple<SyncScope, SyncShadowConfirmation, SyncScopeLease>> = mutableListOf()
 
     var claimResult: List<SyncOutboxRecord> = emptyList()
-    var loadShadowResult: SyncShadowRecord? = null
     var confirmOutcome: SyncShadowConfirmationOutcome = SyncShadowConfirmationOutcome.Confirmed
 
     override suspend fun enqueueWithShadow(
@@ -38,18 +35,16 @@ internal class RecordingStorage : SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord> = claimResult
 
     override suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
-        settleCalls += Triple(scope, outcomes, expectedInFlightMarkers)
+        settleCalls += scope to outcomes
         settleRecordScopes += recordScopes
         settleLeases += lease
     }
@@ -62,12 +57,6 @@ internal class RecordingStorage : SyncStorage {
         releaseCalls += scope to recordScopes.keys
         releaseRecordScopes += recordScopes
     }
-
-    override suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord? = loadShadowResult
 
     override suspend fun shelve(
         scope: SyncScope,

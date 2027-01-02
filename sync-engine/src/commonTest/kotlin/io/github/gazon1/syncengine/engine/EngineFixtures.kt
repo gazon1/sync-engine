@@ -9,7 +9,6 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventKind
-import io.github.gazon1.syncengine.contract.SyncIdentity
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncPatch
 import io.github.gazon1.syncengine.contract.SyncScope
@@ -25,7 +24,6 @@ internal val otherScope: SyncScope = SyncScope("owner-2", "profile-2")
 internal val otherOwnerAccountScope: SyncScope = SyncScope("owner-2", "")
 internal val otherProfileSameOwnerScope: SyncScope = SyncScope("owner-1", "profile-2")
 internal val testHlc: HlcTimestamp = HlcTimestamp(1_700_000_000_000L, 0L, "node-1")
-internal val testIdentity: SyncIdentity = SyncIdentity("node-1")
 
 internal class TestLease(
     val incarnation: String,
@@ -77,10 +75,17 @@ internal class ControlledHlcStore : HlcStore {
     val timestamps = mutableMapOf<String, HlcTimestamp>()
     val saveAttempts = mutableListOf<HlcTimestamp>()
     val saveCompletions = mutableListOf<HlcTimestamp>()
+    var loadCount: Int = 0
+    var loadGate: CompletableDeferred<Unit>? = null
     var failure: Throwable? = null
+    val failuresByTimestamp = mutableMapOf<HlcTimestamp, Throwable>()
     var gate: Pair<HlcTimestamp, CompletableDeferred<Unit>>? = null
 
-    override suspend fun load(nodeId: String): HlcTimestamp? = timestamps[nodeId]
+    override suspend fun load(nodeId: String): HlcTimestamp? {
+        loadCount++
+        loadGate?.await()
+        return timestamps[nodeId]
+    }
 
     override suspend fun save(timestamp: HlcTimestamp) {
         saveAttempts += timestamp
@@ -88,6 +93,7 @@ internal class ControlledHlcStore : HlcStore {
         if (gated != null && gated.first == timestamp) {
             gated.second.await()
         }
+        failuresByTimestamp[timestamp]?.let { throw it }
         failure?.let { throw it }
         saveCompletions += timestamp
         timestamps[timestamp.nodeId] = timestamp

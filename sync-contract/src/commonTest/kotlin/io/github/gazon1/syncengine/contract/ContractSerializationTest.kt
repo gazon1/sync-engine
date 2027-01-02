@@ -200,7 +200,6 @@ class ContractSerializationTest {
         val patch = testPatch()
         val event = testEvent()
         roundTrip<SyncScope>(testScope)
-        roundTrip<SyncIdentity>(SyncIdentity("node-1"))
         roundTrip<HlcTimestamp>(testHlc)
         roundTrip<SyncCursor>(SyncCursor("cursor-1"))
         roundTrip<SyncPatch>(patch)
@@ -234,9 +233,6 @@ class ContractSerializationTest {
         )
         roundTrip<SyncDocument>(
             SyncDocument("Task", "t1", mapOf("title" to SyncValue.Text("x"))),
-        )
-        roundTrip<DocumentDescriptor>(
-            DocumentDescriptor("Task", setOf("title", "done"), setOf("title")),
         )
     }
 }

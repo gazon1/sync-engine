@@ -158,7 +158,6 @@ class SyncValueTest {
         assertFailsWith<IllegalArgumentException> { SyncScope("o", "  ") }
         SyncScope("o", "")
 
-        assertFailsWith<IllegalArgumentException> { SyncIdentity(" ") }
         assertFailsWith<IllegalArgumentException> {
             SyncDocument(" ", "id", emptyMap())
         }

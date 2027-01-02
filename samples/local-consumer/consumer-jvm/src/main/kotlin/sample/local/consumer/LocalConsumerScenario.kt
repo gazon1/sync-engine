@@ -114,7 +114,6 @@ object LocalConsumerScenario {
                         cursorStore = cursorStore,
                         wallClock = wallClock,
                         diagnostics = diagnostics,
-                        monotonicClock = monotonicClock,
                     ),
                 pullPhase =
                     PullPhase(

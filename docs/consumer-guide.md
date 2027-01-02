@@ -143,7 +143,6 @@ val engine = SyncEngine(
         cursorStore = cursorStore,
         wallClock = wallClock,
         diagnostics = diagnostics,
-        monotonicClock = monotonicClock,
     ),
     pullPhase = PullPhase(
         transport = transport,
@@ -230,18 +229,15 @@ interface SyncStorage {
         scope: SyncScope,
         limit: Int,
         nowEpochMillis: Long,
-        includeSameOwnerAccountScope: Boolean,
         lease: SyncScopeLease,
     ): List<SyncOutboxRecord>
     suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
     suspend fun releaseClaims(scope: SyncScope, recordScopes: Map<String, SyncScope>, lease: SyncScopeLease)
-    suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
     suspend fun confirmPulledDocument(
         scope: SyncScope,
         confirmation: SyncShadowConfirmation,
@@ -258,15 +254,13 @@ The required atomicity and liveness:
   local entity mutation, the outbox row and the shadow marker are one transaction. The
   library never calls it for a partial state.
 - **`claimOutbox` verifies the lease atomically.** A stale lease claims nothing and returns
-  an empty list. With `includeSameOwnerAccountScope = true`, the pending profile records
-  are followed by the pending same-owner account-scope records in one combined batch bounded
-  by `limit`; records of other owners and non-account profiles of the same owner are never
-  included. Every returned record keeps its original `scope`.
+  an empty list. Pending profile records are followed by pending same-owner account-scope
+  records in one combined batch bounded by `limit`; records of other owners and non-account
+  profiles of the same owner are never included. Every returned record keeps its original
+  `scope`.
 - **`settlePushOutcomes` verifies the lease atomically and matches the in-flight marker.**
   For every outcome the adapter identifies the shadow by the original record scope and the
-  document identity of the outbox record, and compares the shadow's `inFlightPatchId` with
-  `expectedInFlightMarkers[patchId]`. The expected marker of a claimed patch is always
-  that patch's id. A missing record, a missing shadow or a mismatching marker skips that
+  document identity of the outbox record, and compares the shadow's `inFlightPatchId` directly with the outcome's `patchId`; the marker is always the stable patch id. A missing record, a missing shadow or a mismatching marker skips that
   outcome **without** changing the shadow, the outbox, the attempt, the retry or the
   dead-letter state. That is what protects a newer in-flight patch from an older response.
 - **`releaseClaims` must not lose work.** A stale lease is a no-op; the outbox operation and
@@ -289,8 +283,10 @@ The required atomicity and liveness:
 
 ### The cursor store
 
-`capture` pairs the current cursor of the scope with the lease that is live at that
-moment. `commit` advances the cursor **only** when the lease of the checkpoint is still
+For a live scope, `capture` returns a checkpoint with its live lease. If the scope has
+never committed a cursor, the checkpoint's `cursor` is null; this is the normal initial
+position. `capture` returns null only when the scope has no live lease, such as after
+deletion. `commit` advances the cursor **only** when the lease of the checkpoint is still
 the live lease of the scope. The engine reuses the captured checkpoint for the commit of
 the cycle, so a scope that was deleted or recreated in between makes the commit fail, and
 the pull phase reports `SCOPE_GONE` instead of advancing the cursor of a new scope.
@@ -316,10 +312,11 @@ events of a page in the order the server sent them.
 
 ### The clocks
 
-`WallClock` supplies the persisted timestamps: the creation time of an outbox record, the
-timestamp of a dead letter, the physical time of the HLC. `MonotonicClock` supplies the
-elapsed time: the durations of the diagnostics events and the in-process deadlines. A
-monotonic reading is never persisted, and a wall clock jump never changes a duration.
+`WallClock` supplies persisted timestamps: the creation time of an outbox record, the
+timestamp of a dead letter and the physical time of the HLC. `MonotonicClock` supplies
+elapsed time for diagnostics and in-process deadlines. The HLC uses only `WallClock`; code
+measuring elapsed time reads `MonotonicClock` directly. A monotonic reading is never
+persisted, and a wall clock jump never changes a duration.
 
 ## The push cycle
 
@@ -335,7 +332,7 @@ monotonic reading is never persisted, and a wall clock jump never changes a dura
 | `Accepted` | The server took the patch. | The shadow is promoted to the confirmed state. |
 | `Conflict` | A lost optimistic-concurrency race. | Not a terminal rejection; the record stays pending. |
 | `RetryableFailure` | A transient failure. | The retry keeps the patch id, the scope and the budget. |
-| `DeliveryUnknown` | The request may have reached the server. | Neither success nor rejection; the retry keeps the identity. |
+| `DeliveryUnknown` | The request may have reached the server. | Neither success nor rejection; the delivery and the application status are unknown; the retry keeps the identity. |
 | `TerminalRejected` | A definitive rejection. | The record is dead-lettered and is not retried. |
 
 4. A record whose retry budget is exhausted is dead-lettered as
@@ -346,6 +343,81 @@ monotonic reading is never persisted, and a wall clock jump never changes a dura
 
 A missing, duplicate or unknown patch id in a response is a protocol failure: the whole
 response is treated as `DeliveryUnknown` for the patches that were sent, never as success.
+
+## Patch delivery, retries and server deduplication
+
+Two guarantees are easy to conflate, so this section separates them.
+The normative statements are in
+[the contract specification](spec/sync-contract.md#61-push-delivery-retry-identity-and-server-deduplication-obligations).
+
+### What the library guarantees
+
+- **Retry identity.** A retry of the same logical operation carries the same
+  `SyncPatch.patchId`. The library never mints a new identity for an operation whose delivery
+  status is unknown, and it keeps the original scope and the retry budget across the attempt.
+- **Ambiguity is not rejection.** `DeliveryUnknown` means that the delivery and the
+  application status of the patch are unknown. A timeout after the request was sent is not
+  evidence of rejection, and the engine settles such an outcome as neither success nor
+  rejection.
+- **Guarded local settlement.** An outcome settles only against the exact in-flight marker and
+  the original record scope, so an older response can neither confirm nor clear a newer
+  in-flight patch.
+
+### What the library does not guarantee
+
+There is **no exactly-once delivery guarantee**, and the client half cannot produce one. A
+stable client-side patch id is the *precondition* for server-side deduplication, not a
+substitute for it: a server that applies the business mutation and crashes before it records
+the deduplication state applies the patch twice on the retry, whatever the client did. The
+library therefore claims retry identity and guarded local settlement, and claims nothing
+about how many times the server applied a patch. Even with a deduplicating server, that
+protection is bounded by the server's retention horizon: a request that arrives after the
+retention period is outside the deduplication guarantee.
+
+### What the transport adapter must do
+
+- Send `SyncPatch.patchId` unchanged. The adapter never rewrites, regenerates or coalesces the
+  identity of a patch, and a retry of the same operation carries the same id.
+- Never use `SyncScope.ownerId` or `SyncScope.profileId` as the identity the server
+  deduplicates on. Those are local partition metadata; the server identity comes from the
+  authenticated session.
+- Report the outcome of a replayed patch under the same patch id: a server that replays the
+  original result of a duplicate request answers for the original patch id, and the adapter
+  maps that answer to an outcome of that patch.
+- Report a deterministic refusal of the server (for example the reuse of a patch identity with
+  a different payload) as the outcome of that patch and never as a success. A malformed
+  response - a missing, duplicate or unknown patch id - stays a protocol failure of the whole
+  batch, as described above.
+
+### Server proof obligations
+
+A compatible server has to satisfy all of the following. They are obligations of the server,
+not of this library.
+
+| obligation | requirement |
+| --- | --- |
+| Deduplication key | Deduplicate by the authenticated server identity (the tenant/owner as the server knows it) plus the patch identity. A client-supplied local scope is never the authorization identity nor the deduplication identity. |
+| Atomicity | Commit the deduplication record and its result atomically with the business mutation. |
+| Replay | A replay of the same patch identity with the same payload returns the original result and does not reapply the mutation. |
+| Identity reuse | A reuse of a patch identity with a different payload is a deterministic protocol error. |
+| Retention | Retain the deduplication state for at least the maximum supported client retry and recovery horizon, so that a repeated operation within that horizon does not cause a second application. The guarantee ends with the horizon: a request that arrives after the retention period is outside it, and the concrete duration is the consumer/server's decision. |
+
+### Where the evidence lives
+
+The client half is proved by the tests of this repository:
+
+- the retry preserves the identity, the scope and the budget:
+  [`PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt),
+  [`PushPhaseTest.mixedScopeDeliveryUnknownRetainsOriginalScopesForSafeRetry`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt);
+- an ambiguous delivery is neither success nor rejection:
+  [`PushOutcomeTest.ambiguousDeliveryIsNotSuccessRetryableOrTerminalRejection`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/PushOutcomeTest.kt);
+- an older response settles nothing:
+  [`PushPhaseTest.staleInFlightResponseCannotConfirmNewerShadow`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt).
+
+The server obligations are **not** engine tests. The atomic deduplication, the replayed
+result and the retention horizon are verified by the consumer/server integration tests of
+the consumer repository, against the real server. This repository contains no server schema,
+no deduplication table and no server-side idempotency store.
 
 ## The pull cycle
 
@@ -389,6 +461,8 @@ The observer is observational only:
 
 - An ordinary exception of the observer is isolated: it can neither change the result of a
   cycle nor mask a failure the cycle was already reporting.
+- A `CancellationException` from the observer propagates as cancellation; it is not treated
+  as an ordinary observer failure.
 - A fatal error (for example an `AssertionError`) propagates immediately.
 - The observer must not trigger sync work recursively.
 
@@ -410,10 +484,11 @@ Every guarantee links to the test that proves it.
 | A stale lease can neither mutate nor advance a recreated scope. | [`PullPhaseTest.staleLeaseAtCommitIsRejectedAndCursorDoesNotAdvance`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseTest.kt), [`PushPhaseTest.claimOutboxRejectsStaleLeaseAtStorageBoundaryAndLeavesNewIncarnationWork`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
 | A cancelled cycle is not a successful commit and loses no claimed work. | [`PushPhaseTest.cancellationReleasesClaimsWithoutLosingOutboxWork`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PullPhaseTest.fetchCancellationIsRethrownWithoutCommit`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseTest.kt) |
 | A retry preserves the operation identity, the original scope and the retry budget. | [`PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PushPhaseTest.mixedScopeDeliveryUnknownRetainsOriginalScopesForSafeRetry`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
+| The library provides retry identity and guarded local settlement, and claims no exactly-once delivery. | [`PushPhaseTest.deliveryUnknownFromTransportExceptionPreservesIdAndIsNotSuccessOrRejection`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`PushPhaseTest.settlementMarkerMapIsKeyedByOperationIdentityAndCarriesTheClaimedPatchId`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
 | The same document id in different scopes never collides. | [`PushPhaseTest.sameDocumentIdInDifferentScopesIsIsolated`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`ScopeLeaseTest.recordsWithSameDocumentIdInDifferentScopesAreNotEqual`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/ScopeLeaseTest.kt) |
 | Two concurrent triggers never run overlapping cycles, and two concurrent pushes never send the same record twice. | [`CoordinatorAndEngineTest.concurrentTriggersCoalesceAndCyclesNeverOverlap`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/CoordinatorAndEngineTest.kt), [`PushCycleBoundaryTest.twoConcurrentPushesNeverSendTheSameRecordTwice`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
 | A record enqueued while a push is in flight belongs to the next cycle. | [`PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
-| The diagnostics of a cycle can never change its outcome. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
+| Ordinary diagnostics exceptions are isolated; cancellation and fatal errors propagate. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.observerCancellationIsNotSuppressedAsAnOrdinaryFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
 
 ## Non-guarantees
 
@@ -422,6 +497,7 @@ Every guarantee links to the test that proves it.
 | There is no page-wide transaction across the applier and the cursor store. | [`PullPhaseStagesTest.aCommitFailureLeavesTheAppliedEventsUncommittedAndReplayable`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PullPhaseStagesTest.kt) |
 | There is no ordering guarantee between the writes of different consumers of the same documents; the applier owns the merge semantics. | The applier is a consumer port: [`SyncEventApplier.apply`](../sync-contract/src/commonMain/kotlin/io/github/gazon1/syncengine/contract/SyncPorts.kt) |
 | There is no guarantee that a `DeliveryUnknown` patch was not applied by the server. | [`PushOutcomeTest.ambiguousDeliveryIsNotSuccessRetryableOrTerminalRejection`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/PushOutcomeTest.kt) |
+| There is no exactly-once delivery guarantee: a stable client-side patch id alone does not prove that the server applied the patch once. Server-side atomic deduplication, the replayed result and the retention horizon are consumer/server integration obligations, not engine tests. | [`PushPhaseTest.retryableAndUnknownOutcomesPreserveIdentityScopeAndAttemptsAcrossScopes`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) (the client half only) |
 | There is no global order of the pushes of two different scopes. | [`PushPhaseTest.staleMixedScopeResponseDoesNotAffectValidNeighborRecord`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
 | The library does not retry the transport: the adapter decides whether a failure is retryable, and the engine only classifies the outcome of the response. | [`PushPhaseTest.deliveryUnknownFromTransportExceptionPreservesIdAndIsNotSuccessOrRejection`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt) |
 
