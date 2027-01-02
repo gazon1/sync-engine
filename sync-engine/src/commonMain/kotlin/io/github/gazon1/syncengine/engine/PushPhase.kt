@@ -8,7 +8,6 @@ import io.github.gazon1.syncengine.contract.SyncDeadLetterRecord
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
-import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
@@ -235,6 +234,7 @@ public class PushPhase(
 
         val byPatchId = outcomes.associateBy { it.patchId }
         val settleable = mutableListOf<PushOutcome>()
+        val settleScopes = mutableMapOf<String, SyncScope>()
         val deadLetters = mutableListOf<SyncDeadLetterRecord>()
         val timestamp = wallClock.nowEpochMillis()
         var accepted = 0
@@ -255,6 +255,7 @@ public class PushPhase(
             when (decision) {
                 is Decision.Settle -> {
                     settleable += decision.outcome
+                    settleScopes[patchId] = record.scope
                     when (decision.outcome) {
                         is PushOutcome.Accepted -> accepted++
 
@@ -278,16 +279,7 @@ public class PushPhase(
             storage.settlePushOutcomes(
                 scope = scope,
                 outcomes = settleable,
-                // The marker of a claimed patch is always that patch's id, matching
-                // the guard the guarded shadow update compares
-                // (in_flight_patch_id = :patchId); the adapter stores the same patch
-                // id in the shadow's in-flight marker.
-                expectedInFlightMarkers =
-                    claimed.associate {
-                        it.patch.patchId to
-                            SyncInFlightMarker(it.patch.patchId)
-                    },
-                recordScopes = claimed.associate { it.patch.patchId to it.scope },
+                recordScopes = settleScopes,
                 lease = lease,
             )
             reporter.record(SyncDiagnosticStage.SETTLE, SyncDiagnosticOutcome.SUCCEEDED)

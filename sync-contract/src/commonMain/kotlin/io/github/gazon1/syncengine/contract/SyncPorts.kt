@@ -126,30 +126,20 @@ public interface SyncStorage {
      *
      * For each outcome the adapter identifies the shadow by the original
      * [recordScopes][patchId] scope and the documentType/documentId of the
-     * matching outbox record, then compares its in-flight marker against
-     * [expectedInFlightMarkers][patchId].value. The marker of a claimed patch is
-     * always that patch's id, because the engine builds it as
-     * `SyncInFlightMarker(patchId)`, so the adapter must store the claimed patch id
-     * in the shadow's `SyncShadowRecord.inFlightPatchId`. The marker type is publicly
-     * constructible and carries no guarantee of its own, so the adapter compares the
-     * supplied marker against the shadow's stored marker instead of trusting the
-     * supplied value.
-     * The outbox record, shadow and expected marker must all exist and equal the
-     * shadow's in-flight marker exactly; missing or mismatched state skips that
+     * matching outbox record, then compares its in-flight marker with
+     * `PushOutcome.patchId`: the stored marker is the patch id. The outbox
+     * record and shadow must both exist and the marker must equal that id;
+     * missing or mismatched state skips that
      * outcome without changing shadow, outbox, attempt, retry or dead-letter
      * state. Patch ids must uniquely identify one claimed outbox record within a
      * mixed batch.
      *
-     * The two maps answer different questions and must not be mixed up:
-     * [expectedInFlightMarkers] is keyed by the stable operation identity
-     * (`PushOutcome.patchId`) and holds the marker the shadow must carry,
-     * while [recordScopes] is keyed by the same operation identity and holds the
-     * original scope of that outbox record.
+     * [recordScopes] maps the stable operation identity to the original scope
+     * of that outbox record.
      */
     public suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )

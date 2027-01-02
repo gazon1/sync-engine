@@ -13,6 +13,7 @@ import io.github.gazon1.syncengine.contract.SyncScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -187,6 +188,48 @@ class SyncCoordinatorTest {
 
             assertTrue(coordinator.requestCycle { runs++ })
             assertEquals(2, runs)
+        }
+
+    @Test
+    fun claimedFollowUpRunsEvenWhenItsWaitingCallerIsCancelled() =
+        runTest {
+            val coordinator = SyncCoordinator()
+            val firstGate = CompletableDeferred<Unit>()
+            val followUpStarted = CompletableDeferred<Unit>()
+            val followUpGate = CompletableDeferred<Unit>()
+            var runs = 0
+
+            val active =
+                async {
+                    coordinator.requestCycle {
+                        runs++
+                        if (runs == 1) firstGate.await()
+                        if (runs == 2) {
+                            followUpStarted.complete(Unit)
+                            followUpGate.await()
+                        }
+                    }
+                }
+            runCurrent()
+            val waiting =
+                async {
+                    coordinator.requestCycle {
+                        error(
+                            "runner callback must not replace active callback",
+                        )
+                    }
+                }
+            runCurrent()
+
+            firstGate.complete(Unit)
+            followUpStarted.await()
+            waiting.cancelAndJoin()
+            followUpGate.complete(Unit)
+
+            assertTrue(active.await())
+            assertEquals(2, runs)
+            assertTrue(coordinator.requestCycle { runs++ })
+            assertEquals(3, runs)
         }
 }
 

@@ -88,21 +88,17 @@ public class SyncEngine(
         coordinator.requestCycle(scope) { execution = runCycle(scope) }
 
         val cycle = execution ?: return coalesced()
-        if (!cycle.executed) {
-            // The cycle did not reach its phases: the scope was gone or it had
-            // changed under the request.
-            return if (cycle.scopeGone) {
-                cycleReporter(null).record(
-                    SyncDiagnosticStage.COORDINATION,
-                    SyncDiagnosticOutcome.SKIPPED,
-                    reasonCode = SyncDiagnosticReasons.NO_SCOPE,
-                )
-                SyncCycleResult.NoScope
-            } else {
-                coalesced()
-            }
+        if (cycle == CycleExecution.NoScope) {
+            cycleReporter(null).record(
+                SyncDiagnosticStage.COORDINATION,
+                SyncDiagnosticOutcome.SKIPPED,
+                reasonCode = SyncDiagnosticReasons.NO_SCOPE,
+            )
+            return SyncCycleResult.NoScope
         }
-        return SyncCycleResult.Ran(cycle.push, cycle.pull, cycle.durationNanos)
+        if (cycle == CycleExecution.ScopeChanged) return coalesced()
+        val completed = cycle as CycleExecution.Completed
+        return SyncCycleResult.Ran(completed.push, completed.pull, completed.durationNanos)
     }
 
     /** The result of a request that was coalesced into another cycle. */
@@ -160,7 +156,13 @@ public class SyncEngine(
             reasonCode = execution.reason,
             durationNanos = duration,
         )
-        return execution.copy(durationNanos = duration)
+        return when (execution) {
+            CycleExecution.NoScope,
+            CycleExecution.ScopeChanged,
+            -> execution
+
+            is CycleExecution.Completed -> execution.copy(durationNanos = duration)
+        }
     }
 
     /**
@@ -176,22 +178,15 @@ public class SyncEngine(
     ): CycleExecution {
         val currentScope = scopeProvider.currentScope()
         if (currentScope == null) {
-            return CycleExecution.skipped(
-                SyncDiagnosticOutcome.SKIPPED,
-                SyncDiagnosticReasons.NO_SCOPE,
-                scopeGone = true,
-            )
+            return CycleExecution.NoScope
         }
         if (currentScope != scope) {
-            return CycleExecution.skipped(
-                SyncDiagnosticOutcome.SKIPPED,
-                SyncDiagnosticReasons.SCOPE_CHANGED,
-            )
+            return CycleExecution.ScopeChanged
         }
 
         val checkpoint = pullPhase.captureCheckpoint(scope)
         if (checkpoint == null) {
-            return CycleExecution(
+            return CycleExecution.Completed(
                 push = null,
                 pull =
                     PullResult(
@@ -202,8 +197,6 @@ public class SyncEngine(
                         0,
                         SyncDiagnosticReasons.NO_LIVE_LEASE,
                     ),
-                executed = true,
-                scopeGone = false,
                 outcome = SyncDiagnosticOutcome.FAILED,
                 reason = SyncDiagnosticReasons.NO_LIVE_LEASE,
             )
@@ -212,32 +205,26 @@ public class SyncEngine(
         val push = pushPhase.runWithLease(scope, checkpoint.lease, cycleId)
         val scopeAfterPush = scopeProvider.currentScope()
         if (scopeAfterPush == null) {
-            return CycleExecution(
+            return CycleExecution.Completed(
                 push = push,
                 pull = null,
-                executed = true,
-                scopeGone = true,
                 outcome = SyncDiagnosticOutcome.FAILED,
                 reason = SyncDiagnosticReasons.SCOPE_GONE,
             )
         }
         if (scopeAfterPush != scope) {
-            return CycleExecution(
+            return CycleExecution.Completed(
                 push = push,
                 pull = null,
-                executed = true,
-                scopeGone = false,
                 outcome = SyncDiagnosticOutcome.SKIPPED,
                 reason = SyncDiagnosticReasons.SCOPE_CHANGED,
             )
         }
 
         val pull = pullPhase.run(scope, checkpoint, cycleId)
-        return CycleExecution(
+        return CycleExecution.Completed(
             push = push,
             pull = pull,
-            executed = true,
-            scopeGone = false,
             outcome = SyncDiagnosticOutcome.SUCCEEDED,
             reason = null,
         )
@@ -250,38 +237,27 @@ public class SyncEngine(
      * phases, the diagnostics and the result of the engine are derived from it,
      * so no state of a cycle is carried in more than one place.
      */
-    private data class CycleExecution(
-        /** The summary of the push phase, or null when the cycle had no push. */
-        val push: PushSummary?,
-        /** The result of the pull phase, or null when the cycle had no pull. */
-        val pull: PullResult?,
-        /** Whether the cycle reached its phases. */
-        val executed: Boolean,
-        /** Whether the scope of the cycle was gone. */
-        val scopeGone: Boolean,
-        /** The typed outcome the cycle reports. */
-        val outcome: SyncDiagnosticOutcome,
-        /** The stable reason code the cycle reports. */
-        val reason: String?,
-        /** The elapsed duration of the cycle in nanoseconds. */
-        val durationNanos: Long? = null,
-    ) {
-        /** A cycle that did not reach its phases. */
-        companion object {
-            fun skipped(
-                outcome: SyncDiagnosticOutcome,
-                reason: String,
-                scopeGone: Boolean = false,
-            ): CycleExecution =
-                CycleExecution(
-                    push = null,
-                    pull = null,
-                    executed = false,
-                    scopeGone = scopeGone,
-                    outcome = outcome,
-                    reason = reason,
-                )
+    private sealed interface CycleExecution {
+        val outcome: SyncDiagnosticOutcome
+        val reason: String?
+
+        data object NoScope : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SKIPPED
+            override val reason = SyncDiagnosticReasons.NO_SCOPE
         }
+
+        data object ScopeChanged : CycleExecution {
+            override val outcome = SyncDiagnosticOutcome.SKIPPED
+            override val reason = SyncDiagnosticReasons.SCOPE_CHANGED
+        }
+
+        data class Completed(
+            val push: PushSummary?,
+            val pull: PullResult?,
+            override val outcome: SyncDiagnosticOutcome,
+            override val reason: String?,
+            val durationNanos: Long? = null,
+        ) : CycleExecution
     }
 
     private fun cycleReporter(cycleId: String?): SyncDiagnosticsReporter =

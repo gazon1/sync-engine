@@ -25,8 +25,8 @@ The following are decisions, not accidents, and they are covered by tests:
 - The ports of the contract and their contracts: the atomicity of `enqueueWithShadow`,
   the conditional cursor commit, the lease guard of every mutation.
 - The classification of the push outcomes and of the apply outcomes.
-- The classification of a pulled event, the cursor-policy table that says what the cursor
-  does with it, and the rule that the confirmed shadow state follows the server after an
+- The exhaustive mapping from an effective pull `ApplyOutcome` to cursor progress, tally
+  and diagnostics, and the rule that confirmed shadow state follows the server after an
   inbound apply.
 - The diagnostics vocabulary: the stages, the outcomes and the engine reason codes.
 

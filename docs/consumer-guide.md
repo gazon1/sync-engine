@@ -235,7 +235,6 @@ interface SyncStorage {
     suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
@@ -262,9 +261,7 @@ The required atomicity and liveness:
   included. Every returned record keeps its original `scope`.
 - **`settlePushOutcomes` verifies the lease atomically and matches the in-flight marker.**
   For every outcome the adapter identifies the shadow by the original record scope and the
-  document identity of the outbox record, and compares the shadow's `inFlightPatchId` with
-  `expectedInFlightMarkers[patchId]`. The expected marker of a claimed patch is always
-  that patch's id. A missing record, a missing shadow or a mismatching marker skips that
+  document identity of the outbox record, and compares the shadow's `inFlightPatchId` directly with the outcome's `patchId`; the marker is always the stable patch id. A missing record, a missing shadow or a mismatching marker skips that
   outcome **without** changing the shadow, the outbox, the attempt, the retry or the
   dead-letter state. That is what protects a newer in-flight patch from an older response.
 - **`releaseClaims` must not lose work.** A stale lease is a no-op; the outbox operation and

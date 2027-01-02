@@ -15,7 +15,6 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncEventApplier
-import io.github.gazon1.syncengine.contract.SyncInFlightMarker
 import io.github.gazon1.syncengine.contract.SyncOutboxRecord
 import io.github.gazon1.syncengine.contract.SyncScope
 import io.github.gazon1.syncengine.contract.SyncScopeLease
@@ -183,7 +182,6 @@ class LocalStorage(
     override suspend fun settlePushOutcomes(
         scope: SyncScope,
         outcomes: List<PushOutcome>,
-        expectedInFlightMarkers: Map<String, SyncInFlightMarker>,
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ) {
@@ -196,7 +194,7 @@ class LocalStorage(
             if (!session.isLive(lease)) continue
             val key = shadowKey(record.scope, record.patch.documentType, record.patch.documentId)
             val shadow = shadows[key] ?: continue
-            val expectedMarker = expectedInFlightMarkers[patchId]?.value ?: continue
+            val expectedMarker = patchId
             // The shadow must carry the exact in-flight marker of this operation.
             if (shadow.inFlightPatchId != expectedMarker) continue
             when (outcome) {

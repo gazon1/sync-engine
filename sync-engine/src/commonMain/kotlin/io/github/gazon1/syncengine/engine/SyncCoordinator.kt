@@ -13,6 +13,8 @@ import kotlinx.coroutines.withContext
  * conflated: they do not queue up overlapping mutation cycles and collapse into at
  * most one additional run after the current one finishes. This preserves the
  * "conflated requests" semantics without a generic dependency graph or scheduler.
+ * Once a follow-up is claimed by the active runner, cancellation of the caller
+ * that registered it does not cancel that coordinator-owned cycle.
  *
  * Scope deletion/switch barriers are enforced by the phases via the captured scope
  * incarnation lease and scope-keyed storage; the coordinator only guarantees
@@ -42,7 +44,10 @@ public class SyncCoordinator {
         val tickets: MutableList<Ticket>,
     )
 
+    // Protects pending trigger registration/removal; never held across cycle code.
     private val stateMutex = Mutex()
+
+    // Single-flight ownership, independent of the short state transitions above.
     private val runnerMutex = Mutex()
     private var pending: Pending? = null
 

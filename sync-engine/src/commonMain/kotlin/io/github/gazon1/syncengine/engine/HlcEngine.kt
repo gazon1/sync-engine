@@ -24,7 +24,10 @@ public class HlcEngine(
     private val wallClock: WallClock,
     private val monotonicClock: MonotonicClock? = null,
 ) {
+    // Protects lazy load and the in-memory read/modify/write of `last`.
     private val mutex = Mutex()
+
+    // Keeps durable writes in timestamp order while `mutex` is released for I/O.
     private val saveMutex = Mutex()
     private var last: HlcTimestamp? = null
     private var loaded = false
