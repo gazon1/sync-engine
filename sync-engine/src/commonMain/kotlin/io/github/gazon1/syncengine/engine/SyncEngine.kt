@@ -34,17 +34,36 @@ public sealed interface SyncCycleResult {
 /**
  * Transport- and persistence-independent cycle orchestrator.
  *
- * Resolves the active local scope via [scopeProvider] (the engine has no
- * account-selection policy), then runs push then pull through the single-flight
- * [coordinator]. Wall time is used by the phases for persisted timestamps; the
- * [monotonicClock] measures in-process elapsed time for diagnostics/deadlines and is
- * never persisted.
+ * Runs push then pull for the active local scope through the single-flight
+ * [coordinator]. The engine has no account-selection policy: it delegates the
+ * resolution of the active scope to [scopeProvider] and the coordinator
+ * resolves it inside the coordinator, so that the order of the requests is the
+ * order in which they entered the coordinator. Wall time is used by the phases
+ * for persisted timestamps; the [monotonicClock] measures in-process elapsed time
+ * for diagnostics/deadlines and is never persisted.
  *
  * The engine owns the identity of a cycle: every cycle gets one opaque cycle id,
  * and the push and pull phases of that cycle receive it, so the diagnostics
  * events of the coordinator, the push phase and the pull phase can be
  * correlated. The id contains no owner, profile, document or credential
  * information; it is unique within this engine instance.
+ *
+ * Concurrent calls to the same engine instance are supported: they coalesce into
+ * at most one follow-up cycle. The single-flight guarantee is local to this
+ * instance. It does not serialize two engine instances, two coordinators or two
+ * processes that write the same storage, and it does not fence a writer. A
+ * consumer must therefore route every trigger (foreground, background, manual)
+ * through one shared engine instance per persistence context, and every adapter
+ * must still validate the captured lease atomically with each protected
+ * mutation.
+ *
+ * The scope provider is called outside the internal locks of the coordinator. A
+ * suspending or slow provider stops neither the running cycle nor the requests
+ * that follow it, and an exception of the provider propagates to the caller
+ * unchanged instead of being reported as a missing scope. A request that
+ * observes that no scope is active participates in the order of the requests
+ * like every other request: it is neither a missing scope of the engine alone
+ * nor a request that restores the work of an older request.
  *
  * Diagnostics: [diagnostics] is optional. The observer is observational only:
  * an ordinary exception of the observer is isolated by the engine and can
@@ -68,82 +87,125 @@ public class SyncEngine(
      */
     private var cycleCounter: Long = 0L
 
+    /**
+     * The decision that a sync request reached.
+     *
+     * The cycle body decides what happened inside the cycle, and the coordinator
+     * decides whether the request ran a cycle at all. Both are folded into one
+     * decision, so that the public result and the reported reason of the
+     * request are derived from a single place.
+     */
+    private sealed interface Decision {
+        /** The cycle ran and reports the payloads of its phases. */
+        data class Ran(
+            /** The summary of the push phase, or null when the cycle had no push. */
+            val push: PushSummary?,
+            /** The result of the pull phase, or null when the cycle had no pull. */
+            val pull: PullResult?,
+        ) : Decision
+
+        /** The request ran no cycle of its own. */
+        data class Skipped(
+            /** The stable reason code of the request. */
+            val reason: String,
+            /** The public result of the request. */
+            val result: SyncCycleResult,
+        ) : Decision
+    }
+
     /** Requests a coalesced sync cycle for the current scope. */
     public suspend fun requestSync(): SyncCycleResult {
-        val scope = scopeProvider.currentScope()
-        if (scope == null) {
-            cycleReporter(null).record(
-                SyncDiagnosticStage.COORDINATION,
-                SyncDiagnosticOutcome.SKIPPED,
-                reasonCode = SyncDiagnosticReasons.NO_SCOPE,
-            )
-            return SyncCycleResult.NoScope
-        }
-
         val clock = monotonicClock
 
-        var pushSummary: PushSummary? = null
-        var pullResult: PullResult? = null
-        var executed = false
-        var scopeGone = false
-        var cycleOutcome = SyncDiagnosticOutcome.FAILED
+        // The decision of the request and the diagnostics of its cycle. The
+        // body of the cycle runs at most once per request: it belongs to the
+        // caller that owns the runner. Until the body runs, the request is a
+        // coalesced one.
+        var decision: Decision =
+            Decision.Skipped(SyncDiagnosticReasons.COALESCED, SyncCycleResult.Coalesced)
+        var cycleOutcome = SyncDiagnosticOutcome.SUCCEEDED
         var cycleReason: String? = null
         var cycleDurationNanos: Long? = null
 
-        val ran =
-            coordinator.requestCycle(scope) {
+        // The scope is resolved by the coordinator, not by the engine: the
+        // coordinator allocates the order of the requests before it resolves the
+        // scope, so a request that observed that no scope is active participates
+        // in that order as well.
+        val outcome =
+            coordinator.requestScopedCycle(
+                resolveCurrentScope = { scopeProvider.currentScope() },
+            ) { scope ->
                 val cycleId = nextCycleId()
                 val reporter = cycleReporter(cycleId)
                 val cycleStart = clock?.nowNanos()
                 reporter.record(SyncDiagnosticStage.COORDINATION, SyncDiagnosticOutcome.STARTED)
                 reporter.record(SyncDiagnosticStage.CYCLE, SyncDiagnosticOutcome.STARTED)
-                cycleOutcome = SyncDiagnosticOutcome.SUCCEEDED
                 try {
                     val currentScope = scopeProvider.currentScope()
                     if (currentScope == null) {
-                        scopeGone = true
+                        decision =
+                            Decision.Skipped(
+                                SyncDiagnosticReasons.NO_SCOPE,
+                                SyncCycleResult.NoScope,
+                            )
                         cycleOutcome = SyncDiagnosticOutcome.SKIPPED
                         cycleReason = SyncDiagnosticReasons.NO_SCOPE
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
                     if (currentScope != scope) {
+                        decision =
+                            Decision.Skipped(
+                                SyncDiagnosticReasons.SCOPE_CHANGED,
+                                SyncCycleResult.Coalesced,
+                            )
                         cycleOutcome = SyncDiagnosticOutcome.SKIPPED
                         cycleReason = SyncDiagnosticReasons.SCOPE_CHANGED
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
 
                     val checkpoint = pullPhase.captureCheckpoint(scope)
                     if (checkpoint == null) {
-                        executed = true
-                        pullResult =
-                            PullResult(
-                                PullStatus.SCOPE_GONE,
-                                0,
-                                0,
-                                0,
-                                0,
-                                SyncDiagnosticReasons.NO_LIVE_LEASE,
+                        decision =
+                            Decision.Ran(
+                                push = null,
+                                pull =
+                                    PullResult(
+                                        PullStatus.SCOPE_GONE,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        SyncDiagnosticReasons.NO_LIVE_LEASE,
+                                    ),
                             )
                         cycleOutcome = SyncDiagnosticOutcome.FAILED
                         cycleReason = SyncDiagnosticReasons.NO_LIVE_LEASE
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
 
-                    executed = true
-                    pushSummary = pushPhase.runWithLease(scope, checkpoint.lease, cycleId)
+                    val push = pushPhase.runWithLease(scope, checkpoint.lease, cycleId)
                     val scopeAfterPush = scopeProvider.currentScope()
                     if (scopeAfterPush == null) {
-                        scopeGone = true
+                        // The scope is gone after the push: the push happened,
+                        // the pull did not.
+                        decision = Decision.Ran(push = push, pull = null)
                         cycleOutcome = SyncDiagnosticOutcome.FAILED
                         cycleReason = SyncDiagnosticReasons.SCOPE_GONE
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
                     if (scopeAfterPush != scope) {
+                        // The scope changed after the push: the push happened,
+                        // the pull did not.
+                        decision = Decision.Ran(push = push, pull = null)
                         cycleOutcome = SyncDiagnosticOutcome.SKIPPED
                         cycleReason = SyncDiagnosticReasons.SCOPE_CHANGED
-                        return@requestCycle
+                        return@requestScopedCycle
                     }
-                    pullResult = pullPhase.run(scope, checkpoint, cycleId)
+                    decision =
+                        Decision.Ran(
+                            push = push,
+                            pull = pullPhase.run(scope, checkpoint, cycleId),
+                        )
                 } catch (cancellation: CancellationException) {
                     cycleOutcome = SyncDiagnosticOutcome.CANCELLED
                     cycleReason = SyncDiagnosticReasons.CANCELLED
@@ -167,26 +229,31 @@ public class SyncEngine(
                     )
                 }
             }
-        val completed = ran && executed
 
-        if (!completed) {
-            val reason =
-                if (scopeGone && !executed) {
-                    SyncDiagnosticReasons.NO_SCOPE
-                } else {
-                    SyncDiagnosticReasons.COALESCED
-                }
-            cycleReporter(null).record(
-                SyncDiagnosticStage.COORDINATION,
-                SyncDiagnosticOutcome.SKIPPED,
-                reasonCode = reason,
-            )
-        }
+        // A request that ran no cycle of its own was either coalesced into the
+        // cycle of another caller or dropped, because it observed that no scope
+        // is active anymore. The coordinator reports the dropped request, and
+        // such a request never ran a cycle of its own.
+        val finalDecision =
+            if (decision is Decision.Ran || outcome != SyncCycleOutcome.SCOPE_GONE) {
+                decision
+            } else {
+                Decision.Skipped(SyncDiagnosticReasons.NO_SCOPE, SyncCycleResult.NoScope)
+            }
 
-        return when {
-            completed -> SyncCycleResult.Ran(pushSummary, pullResult, cycleDurationNanos)
-            scopeGone && !executed -> SyncCycleResult.NoScope
-            else -> SyncCycleResult.Coalesced
+        return when (val current = finalDecision) {
+            is Decision.Ran -> {
+                SyncCycleResult.Ran(current.push, current.pull, cycleDurationNanos)
+            }
+
+            is Decision.Skipped -> {
+                cycleReporter(null).record(
+                    SyncDiagnosticStage.COORDINATION,
+                    SyncDiagnosticOutcome.SKIPPED,
+                    reasonCode = current.reason,
+                )
+                current.result
+            }
         }
     }
 
