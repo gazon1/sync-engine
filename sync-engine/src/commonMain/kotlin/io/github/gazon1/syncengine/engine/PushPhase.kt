@@ -193,26 +193,22 @@ public class PushPhase(
                 phaseReason = SyncDiagnosticReasons.CANCELLED
             }
         } finally {
-            if (claimed.isNotEmpty()) {
-                val cleanup = releaseClaims(scope, recordScopes, lease)
-                val primaryFailure = failure
-                if (cleanup != null && primaryFailure != null && primaryFailure !== cleanup) {
-                    primaryFailure.addSuppressed(cleanup)
-                } else if (cleanup != null) {
-                    failure = cleanup
-                    phaseOutcome =
-                        if (cleanup is CancellationException) {
-                            SyncDiagnosticOutcome.CANCELLED
-                        } else {
-                            SyncDiagnosticOutcome.FAILED
-                        }
-                    phaseReason =
-                        if (cleanup is CancellationException) {
-                            SyncDiagnosticReasons.CANCELLED
-                        } else {
-                            SyncDiagnosticReasons.CLAIM_RELEASE_FAILURE
-                        }
-                }
+            val primaryFailure = failure
+            failure =
+                releaseAndCaptureCancellation(scope, recordScopes, lease, claimed, primaryFailure)
+            if (primaryFailure == null && failure != null) {
+                phaseOutcome =
+                    if (failure is CancellationException) {
+                        SyncDiagnosticOutcome.CANCELLED
+                    } else {
+                        SyncDiagnosticOutcome.FAILED
+                    }
+                phaseReason =
+                    if (failure is CancellationException) {
+                        SyncDiagnosticReasons.CANCELLED
+                    } else {
+                        SyncDiagnosticReasons.CLAIM_RELEASE_FAILURE
+                    }
             }
             reporter.record(
                 SyncDiagnosticStage.PUSH,
@@ -225,6 +221,42 @@ public class PushPhase(
         if (failureToThrow != null) throw failureToThrow
         return summary
     }
+
+    private suspend fun releaseAndCaptureCancellation(
+        scope: SyncScope,
+        recordScopes: Map<String, SyncScope>,
+        lease: SyncScopeLease,
+        claimed: List<SyncOutboxRecord>,
+        primaryFailure: Throwable?,
+    ): Throwable? {
+        var failure = primaryFailure
+        if (claimed.isNotEmpty()) {
+            val cleanup = releaseClaims(scope, recordScopes, lease)
+            if (cleanup != null && primaryFailure != null && primaryFailure !== cleanup) {
+                primaryFailure.addSuppressed(cleanup)
+            } else if (cleanup != null) {
+                failure = cleanup
+            }
+        }
+        if (primaryFailure == null) {
+            cancellationAfterCleanup()?.let { cancellation ->
+                val cleanupFailure = failure
+                failure = cancellation
+                if (cleanupFailure != null && cleanupFailure !== cancellation) {
+                    cancellation.addSuppressed(cleanupFailure)
+                }
+            }
+        }
+        return failure
+    }
+
+    private suspend fun cancellationAfterCleanup(): CancellationException? =
+        try {
+            currentCoroutineContext().ensureActive()
+            null
+        } catch (cancellation: CancellationException) {
+            cancellation
+        }
 
     /** What the phase does with one claimed record. */
     private sealed interface Decision {
@@ -531,17 +563,24 @@ public class PushPhase(
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     ): Throwable? =
-        withContext(NonCancellable) {
-            try {
-                storage.releaseClaims(
-                    scope = scope,
-                    recordScopes = recordScopes,
-                    lease = lease,
-                )
-                null
-            } catch (expectedError: Throwable) {
-                expectedError
+        try {
+            withContext(NonCancellable) {
+                try {
+                    storage.releaseClaims(
+                        scope = scope,
+                        recordScopes = recordScopes,
+                        lease = lease,
+                    )
+                    null
+                } catch (expectedError: Throwable) {
+                    expectedError
+                }
             }
+        } catch (expectedError: Throwable) {
+            // Cancellation can be observed while returning to the caller context;
+            // ordinary cleanup failures are captured inside NonCancellable above
+            // so their original throwable identity is preserved.
+            expectedError
         }
 
     private suspend fun obtainOutcomes(

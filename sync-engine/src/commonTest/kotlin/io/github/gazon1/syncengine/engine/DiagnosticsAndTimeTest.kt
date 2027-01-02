@@ -12,6 +12,8 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
 import io.github.gazon1.syncengine.contract.SyncValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -536,6 +538,38 @@ class DiagnosticsAndTimeTest {
             assertEquals(1, pushEvents.count { it.outcome == SyncDiagnosticOutcome.CANCELLED })
             assertTrue("P1" in cycle.storage.outbox)
             assertTrue(cycle.storage.releaseCalls.isNotEmpty())
+        }
+
+    @Test
+    fun cancellationDuringNonCancellableClaimReleaseIsReportedAfterCleanup() =
+        runTest {
+            val cycle = cycleWithWork()
+            val releaseEntered = CompletableDeferred<Unit>()
+            val finishRelease = CompletableDeferred<Unit>()
+            val observedFailure = CompletableDeferred<Throwable>()
+            cycle.storage.beforeRelease = {
+                releaseEntered.complete(Unit)
+                finishRelease.await()
+            }
+
+            val worker =
+                launch {
+                    try {
+                        engine(cycle).requestSync()
+                    } catch (failure: Throwable) {
+                        observedFailure.complete(failure)
+                    }
+                }
+            releaseEntered.await()
+            val cancellation = CancellationException("cancelled during claim release")
+            worker.cancel(cancellation)
+            finishRelease.complete(Unit)
+            worker.join()
+
+            assertTrue(observedFailure.isCompleted)
+            assertTrue(observedFailure.await() === cancellation)
+            assertTrue(cycle.storage.claimed.isEmpty())
+            assertOneAggregatePushTerminal(cycle, SyncDiagnosticOutcome.CANCELLED)
         }
 
     @Test
