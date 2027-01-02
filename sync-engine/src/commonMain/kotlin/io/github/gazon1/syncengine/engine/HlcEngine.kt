@@ -4,7 +4,6 @@ import io.github.gazon1.syncengine.contract.HlcStore
 import io.github.gazon1.syncengine.contract.HlcTimestamp
 import io.github.gazon1.syncengine.contract.MonotonicClock
 import io.github.gazon1.syncengine.contract.WallClock
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -27,7 +26,6 @@ public class HlcEngine(
 ) {
     private val mutex = Mutex()
     private val saveMutex = Mutex()
-    private val ready = CompletableDeferred<Unit>()
     private var last: HlcTimestamp? = null
     private var loaded = false
     private var written: HlcTimestamp? = null
@@ -35,7 +33,6 @@ public class HlcEngine(
     /** Loads persisted state once. Safe to call concurrently; subsequent calls are no-ops. */
     public suspend fun awaitReady() {
         ensureLoaded()
-        ready.await()
     }
 
     private suspend fun ensureLoaded() {
@@ -45,7 +42,6 @@ public class HlcEngine(
                 last = restored
                 written = restored
                 loaded = true
-                ready.complete(Unit)
             }
         }
     }

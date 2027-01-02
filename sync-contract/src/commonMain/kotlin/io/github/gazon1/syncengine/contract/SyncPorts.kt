@@ -170,20 +170,6 @@ public interface SyncStorage {
     )
 
     /**
-     * Loads the shadow record of one document of [scope], or null when the
-     * consumer has no shadow for it.
-     *
-     * The engine uses the shadow as the guard of the in-flight state: a
-     * missing record means the consumer has no confirmed version and no
-     * in-flight marker for that document.
-     */
-    public suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord?
-
-    /**
      * Confirms the state the server holds for one pulled document.
      *
      * The pull calls this after an inbound event was applied successfully, so
@@ -327,10 +313,9 @@ public interface SyncDiagnostics {
      * Receives one typed event.
      *
      * The call must not block and must not trigger sync work; the engine
-     * isolates an ordinary [Exception] of the observer and counts it, so a
-     * failing observer cannot change the result of the operation nor mask the
-     * failure the operation was already reporting. A fatal [Error] is not
-     * suppressed.
+     * isolates an ordinary [Exception] of the observer, so a failing observer
+     * cannot change the result of the operation nor mask the failure the
+     * operation was already reporting. A fatal [Error] is not suppressed.
      */
     public fun record(event: SyncDiagnosticEvent)
 }

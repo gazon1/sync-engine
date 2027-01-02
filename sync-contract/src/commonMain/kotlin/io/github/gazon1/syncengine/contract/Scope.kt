@@ -32,20 +32,6 @@ public data class SyncScope(
     }
 }
 
-/** Stable consumer-provided HLC node identity. The library never generates one. */
-@Serializable
-public data class SyncIdentity(
-    /**
-     * The stable id of this node in the HLC. The library never generates one:
-     * the consumer owns the identity and persists it.
-     */
-    val nodeId: String,
-) {
-    init {
-        require(nodeId.isNotBlank()) { "nodeId must not be blank" }
-    }
-}
-
 /**
  * Opaque incarnation/liveness token minted by the consuming adapter. It is
  * carried unchanged through push, pull, event application, storage mutations

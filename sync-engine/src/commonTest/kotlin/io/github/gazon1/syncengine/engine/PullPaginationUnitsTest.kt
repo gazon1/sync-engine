@@ -21,31 +21,31 @@ class PullPaginationUnitsTest {
     private val lease = TestLease("incarnation-1")
 
     @Test
-    fun aValidPageMakesEveryEventReadable() {
-        val events = listOf(testEvent("e1"), testEvent("e2"))
-        val validation =
-            PullPageValidator.validate(
-                PullPage(events, SyncCursor("c1"), hasMore = true),
+    fun aValidPageHasNoViolation() {
+        val violation =
+            PullPageValidator.violationOf(
+                PullPage(
+                    listOf(testEvent("e1"), testEvent("e2")),
+                    SyncCursor("c1"),
+                    hasMore = true,
+                ),
                 SyncCursor("c0"),
             )
 
-        assertNull(validation.violation)
-        assertEquals(events, validation.readable)
-        assertTrue(!validation.exhausted)
+        assertNull(violation)
     }
 
     @Test
-    fun aViolatingPageMakesNoEventReadable() {
+    fun aViolatingPageIsRejectedBeforeAnyEventIsApplied() {
         // A page whose position cannot be trusted cannot say which of its
         // events the next request would deliver again, so it applies nothing.
-        val validation =
-            PullPageValidator.validate(
+        val violation =
+            PullPageValidator.violationOf(
                 PullPage(listOf(testEvent("e1")), null, hasMore = true),
                 SyncCursor("c0"),
             )
 
-        assertEquals("invalid-page:events-without-next-cursor", validation.violation)
-        assertTrue(validation.readable.isEmpty())
+        assertEquals("invalid-page:events-without-next-cursor", violation)
     }
 
     @Test
@@ -79,22 +79,20 @@ class PullPaginationUnitsTest {
                 ),
             )
         for ((page, requested, expected) in cases) {
-            val validation = PullPageValidator.validate(page, requested)
-            assertEquals(expected, validation.violation, page.toString())
-            assertTrue(validation.readable.isEmpty(), page.toString())
+            val violation = PullPageValidator.violationOf(page, requested)
+            assertEquals(expected, violation, page.toString())
         }
     }
 
     @Test
     fun anEmptyTerminalPageIsTheEndOfTheFeed() {
-        val validation =
-            PullPageValidator.validate(
+        val violation =
+            PullPageValidator.violationOf(
                 PullPage(emptyList(), null, hasMore = false),
                 SyncCursor("c0"),
             )
 
-        assertNull(validation.violation)
-        assertTrue(validation.exhausted)
+        assertNull(violation)
     }
 
     @Test

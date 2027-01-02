@@ -244,12 +244,6 @@ class LocalStorage(
         }
     }
 
-    override suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord? = shadows[shadowKey(scope, documentType, documentId)]
-
     override suspend fun confirmPulledDocument(
         scope: SyncScope,
         confirmation: SyncShadowConfirmation,

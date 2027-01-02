@@ -2439,7 +2439,7 @@ class PushPhaseTest {
             val summary = phase(storage, transport).run(testScope)
 
             // Nothing to push: the phase claims nothing and never calls the transport.
-            assertEquals(PushSummary(0, 0, 0, 0, 0), summary)
+            assertEquals(PushSummary(0, 0, 0, 0), summary)
             assertTrue(transport.pushCalls.isEmpty())
             assertTrue(storage.settleCalls.isEmpty())
         }
@@ -2461,7 +2461,7 @@ class PushPhaseTest {
                     MutableWallClock(),
                 ).run(testScope)
 
-            assertEquals(PushSummary(0, 0, 0, 0, 0), summary)
+            assertEquals(PushSummary(0, 0, 0, 0), summary)
             assertTrue(transport.pushCalls.isEmpty())
             // The pending record is untouched: a dead scope loses no work.
             assertTrue("P1" in storage.outbox)

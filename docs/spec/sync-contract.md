@@ -49,15 +49,13 @@ Public package prefix: io.github.gazon1.syncengine.contract. Keep explicit API. 
 public data class SyncScope(val ownerId: String, val profileId: String)
 
 @Serializable
-public data class SyncIdentity(val nodeId: String)
-
 public interface SyncScopeLease
 \`\`\`
 
 - SyncScope is a local persistence partition only, never an authorization credential. The scope passed to a push cycle identifies the active profile context; `SyncOutboxRecord.scope` identifies the actual partition of each record and must be preserved through claim, settlement, retry, dead-letter and release.
 - Empty profileId account-scope meaning is resolved by the consumer adapter, not engine.
 - A push cycle may include pending same-owner account-scope records together with active-profile records in one combined batch; records of other owners and non-account profiles are never included. When account-scope inclusion is requested, profile records are followed by same-owner account-scope records, each retaining its own `SyncOutboxRecord.scope`.
-- nodeId is stable consumer-provided HLC node identity; library does not generate/register it.
+- The HLC node id is stable consumer-provided identity carried as a plain string in `HlcTimestamp` and in `HlcStore`; library does not generate/register it.
 - SyncScopeLease is an opaque incarnation/liveness token minted by consumer adapter and carried unchanged through transport push/pull, event apply, outbox claim/release, dead-letter shelving, push settlement and cursor commit. Lease equality is value-based over the immutable incarnation token: repeated representations of the same token must compare equal, tokens for different incarnations must compare unequal, and callers must not rely on reference identity. The token contents are never inspected and the lease is not an authorization credential. In a push cycle the captured lease must remain live for the active profile scope and any same-owner account scope included in that cycle; stale cycles after scope deletion/recreation or account switch cannot mutate any involved scope or use a newer session. The same captured lease is used for pull event application and cursor commit.
 - The lease is not a constructible authorization token: the contract exposes no factory, builder or constructor that derives a lease from a [SyncScope], an owner id, a profile id or any other local value, and the engine never mints one. The consumer adapter mints the token from its own session/incarnation state and is the only party that can decide whether it is still live. A lease implementation must therefore not be derivable from, or reversible into, a scope identity.
 - Lease validation is a comparison against the adapter's current live token for the scope, never an inspection of the token contents. A lease that compares unequal to the live token is stale: the engine stops that cycle (no apply, no commit, no settlement, no release) and the adapter must reject the mutation without changing any state.
@@ -71,13 +69,6 @@ public data class SyncDocument(
     val documentType: String,
     val documentId: String,
     val fields: Map<String, SyncValue>,
-)
-
-@Serializable
-public data class DocumentDescriptor(
-    val documentType: String,
-    val knownFields: Set<String>,
-    val writableFields: Set<String>,
 )
 
 @Serializable
@@ -106,7 +97,7 @@ public sealed interface PatchOperation {
 }
 \`\`\`
 
-Missing field is no operation; explicit null is Set(field, SyncValue.Null). Do not collapse SET/UNSET/APPEND/REMOVE into nullable values. DocumentDescriptor is consumer-provided. Sing's DocType registry, feature mappings, capabilities and field allowlists stay in Sing.
+Missing field is no operation; explicit null is Set(field, SyncValue.Null). Do not collapse SET/UNSET/APPEND/REMOVE into nullable values. The known and writable field lists of a document type stay with the consumer. Sing's DocType registry, feature mappings, capabilities and field allowlists stay in Sing.
 
 ## 5. HLC and clocks
 
@@ -400,7 +391,6 @@ public interface SyncStorage {
         recordScopes: Map<String, SyncScope>,
         lease: SyncScopeLease,
     )
-    public suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
     public suspend fun confirmPulledDocument(
         scope: SyncScope,
         confirmation: SyncShadowConfirmation,

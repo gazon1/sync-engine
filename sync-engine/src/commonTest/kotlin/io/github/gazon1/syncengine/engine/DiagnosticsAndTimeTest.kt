@@ -77,7 +77,6 @@ class DiagnosticsAndTimeTest {
                 cycle.store,
                 cycle.wall,
                 diagnostics = diagnostics,
-                monotonicClock = cycle.monotonic,
             ),
         pullPhase =
             PullPhase(

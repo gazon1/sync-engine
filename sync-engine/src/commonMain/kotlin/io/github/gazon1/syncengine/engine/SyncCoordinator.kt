@@ -19,16 +19,32 @@ import kotlinx.coroutines.withContext
  * non-overlap and trigger coalescing.
  */
 public class SyncCoordinator {
-    private class Ticket(
-        val key: Any,
-    ) {
+    /**
+     * A registered trigger.
+     *
+     * The ticket is the identity of one waiting trigger: the coordinator removes
+     * it when the trigger is done or cancelled, so a cancelled trigger never
+     * schedules a cycle of its own.
+     */
+    private class Ticket {
         var cancelled: Boolean = false
     }
 
+    /**
+     * The triggers that wait for the next run.
+     *
+     * The group carries the key of its triggers: a trigger of another key
+     * supersedes the group, because the work of the old scope must not be run
+     * under the new one.
+     */
+    private class Pending(
+        val key: Any,
+        val tickets: MutableList<Ticket>,
+    )
+
     private val stateMutex = Mutex()
     private val runnerMutex = Mutex()
-    private val pendingTickets = mutableListOf<Ticket>()
-    private var pendingKey: Any? = null
+    private var pending: Pending? = null
 
     /**
      * Runs [cycle] as the single active cycle, or conflates this trigger into an
@@ -49,13 +65,16 @@ public class SyncCoordinator {
         key: Any,
         cycle: suspend () -> Unit,
     ): Boolean {
-        val ticket = Ticket(key)
+        val ticket = Ticket()
         stateMutex.withLock {
-            if (pendingKey != key) {
-                pendingTickets.clear()
-            }
-            pendingKey = key
-            pendingTickets += ticket
+            val current = pending
+            val group =
+                if (current == null || current.key != key) {
+                    Pending(key, mutableListOf()).also { pending = it }
+                } else {
+                    current
+                }
+            group.tickets += ticket
         }
 
         var acquired = false
@@ -66,10 +85,10 @@ public class SyncCoordinator {
             while (true) {
                 val claimed =
                     stateMutex.withLock {
-                        if (pendingKey == key && pendingTickets.isNotEmpty()) {
-                            val tickets = pendingTickets.toList()
-                            pendingTickets.clear()
-                            pendingKey = null
+                        val current = pending
+                        if (current != null && current.key == key && current.tickets.isNotEmpty()) {
+                            val tickets = current.tickets.toList()
+                            pending = null
                             tickets
                         } else {
                             runnerMutex.unlock()
@@ -95,15 +114,22 @@ public class SyncCoordinator {
                         runnerMutex.unlock()
                     }
                     ticket.cancelled = true
-                    pendingTickets.remove(ticket)
-                    if (pendingTickets.isEmpty()) {
-                        pendingKey = null
+                    val current = pending
+                    if (current != null) {
+                        current.tickets.remove(ticket)
+                        if (current.tickets.isEmpty()) {
+                            pending = null
+                        }
                     }
                 }
             }
         }
     }
 
+    /**
+     * Puts the triggers of a failed cycle back into the pending group, so that
+     * they run after the failed cycle instead of being lost with it.
+     */
     private suspend fun requeue(
         key: Any,
         claimed: List<Ticket>,
@@ -112,11 +138,13 @@ public class SyncCoordinator {
         stateMutex.withLock {
             val remaining = claimed.filter { it !== owner && !it.cancelled }
             if (remaining.isEmpty()) return@withLock
-            if (pendingKey != null && pendingKey != key) return@withLock
-            pendingKey = key
+            val current = pending
+            if (current != null && current.key != key) return@withLock
+            val group =
+                current ?: Pending(key, mutableListOf()).also { pending = it }
             for (ticket in remaining) {
-                if (ticket !in pendingTickets) {
-                    pendingTickets += ticket
+                if (ticket !in group.tickets) {
+                    group.tickets += ticket
                 }
             }
         }

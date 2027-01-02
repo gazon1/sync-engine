@@ -1,6 +1,7 @@
 package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.ApplyOutcome
+import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 
 /**
  * What one pulled event turned out to be.
@@ -95,12 +96,25 @@ internal enum class PullEventTally {
 }
 
 /**
- * What the cursor does with an event of a given classification, and how the
- * event is counted.
+ * What the cursor does with an event of a given classification, how the event
+ * is counted, and what the phase reports about it.
+ *
+ * Every fact about a classification has exactly one row here: the effect on the
+ * cursor, the effect on the counts, the diagnostics of the event and the reason
+ * code of the pull result. The phases ask the table and do what it says, so a
+ * classification cannot be reported in one place and counted in another.
  */
 internal data class PullCursorPolicy(
+    /** What the cursor does with the event. */
     val cursor: PullCursorDecision,
+    /** How the event is counted in the summary of the pull. */
     val tally: PullEventTally,
+    /** The typed outcome the phase reports for the event. */
+    val diagnosticOutcome: SyncDiagnosticOutcome,
+    /** The stable engine reason code of the event. */
+    val diagnosticReason: String,
+    /** The reason code the pull reports when it stops at the event. */
+    val resultReason: String,
 )
 
 /**
@@ -138,33 +152,81 @@ internal object PullCursorPolicyTable {
     fun forClassification(classification: PullClassification): PullCursorPolicy =
         when (classification) {
             PullClassification.Applied -> {
-                PullCursorPolicy(PullCursorDecision.Advance, PullEventTally.Applied)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Advance,
+                    tally = PullEventTally.Applied,
+                    diagnosticOutcome = SyncDiagnosticOutcome.SUCCEEDED,
+                    diagnosticReason = SyncDiagnosticReasons.APPLIED,
+                    resultReason = SAFE_REASON,
+                )
             }
 
             PullClassification.Superseded -> {
-                PullCursorPolicy(PullCursorDecision.Advance, PullEventTally.Applied)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Advance,
+                    tally = PullEventTally.Applied,
+                    diagnosticOutcome = SyncDiagnosticOutcome.SUPERSEDED,
+                    diagnosticReason = SyncDiagnosticReasons.SUPERSEDED,
+                    resultReason = SAFE_REASON,
+                )
             }
 
             is PullClassification.SafeSkip -> {
-                PullCursorPolicy(PullCursorDecision.Advance, PullEventTally.Dropped)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Advance,
+                    tally = PullEventTally.Dropped,
+                    diagnosticOutcome = SyncDiagnosticOutcome.SKIPPED,
+                    diagnosticReason = SyncDiagnosticReasons.SKIPPED,
+                    resultReason = SAFE_REASON,
+                )
             }
 
             is PullClassification.TransientFailure -> {
-                PullCursorPolicy(PullCursorDecision.Hold, PullEventTally.Dropped)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Hold,
+                    tally = PullEventTally.Dropped,
+                    diagnosticOutcome = SyncDiagnosticOutcome.RETRYING,
+                    diagnosticReason = SyncDiagnosticReasons.RETRYABLE_FAILURE,
+                    // The consumer's own reason code survives in the result: it is
+                    // the only place where the consumer's classification of the
+                    // event does.
+                    resultReason = classification.reason ?: SyncDiagnosticReasons.RETRYABLE_FAILURE,
+                )
             }
 
             is PullClassification.Unsupported -> {
-                PullCursorPolicy(PullCursorDecision.Hold, PullEventTally.NotCounted)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Hold,
+                    tally = PullEventTally.NotCounted,
+                    diagnosticOutcome = SyncDiagnosticOutcome.FAILED,
+                    diagnosticReason = SyncDiagnosticReasons.UNSUPPORTED,
+                    resultReason = classification.reason,
+                )
             }
 
             is PullClassification.Corrupt -> {
-                PullCursorPolicy(PullCursorDecision.Hold, PullEventTally.NotCounted)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Hold,
+                    tally = PullEventTally.NotCounted,
+                    diagnosticOutcome = SyncDiagnosticOutcome.FAILED,
+                    diagnosticReason = SyncDiagnosticReasons.CORRUPT,
+                    resultReason = classification.reason,
+                )
             }
 
             PullClassification.ScopeGone -> {
-                PullCursorPolicy(PullCursorDecision.Hold, PullEventTally.NotCounted)
+                PullCursorPolicy(
+                    cursor = PullCursorDecision.Hold,
+                    tally = PullEventTally.NotCounted,
+                    diagnosticOutcome = SyncDiagnosticOutcome.FAILED,
+                    diagnosticReason = SyncDiagnosticReasons.SCOPE_GONE,
+                    resultReason = SyncDiagnosticReasons.SCOPE_GONE,
+                )
             }
         }
+
+    /** The reason code of an event the cursor may pass. */
+    private const val SAFE_REASON: String = "safe"
 }
 
 /**

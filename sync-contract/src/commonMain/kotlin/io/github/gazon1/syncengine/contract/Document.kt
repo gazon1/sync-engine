@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 /**
  * A generic document carried by the sync protocol. [documentType] is a stable
  * string key; the consumer owns the mapping to application models and the
- * known/writable field lists via [DocumentDescriptor].
+ * known/writable field lists.
  */
 @Serializable
 public data class SyncDocument(
@@ -24,29 +24,6 @@ public data class SyncDocument(
         require(documentType.isNotBlank()) { "documentType must not be blank" }
         require(documentId.isNotBlank()) { "documentId must not be blank" }
         require(fields.keys.all { it.isNotBlank() }) { "document field names must not be blank" }
-    }
-}
-
-/** Consumer-provided descriptor for a document type. */
-@Serializable
-public data class DocumentDescriptor(
-    /** The document-type key the descriptor describes. */
-    val documentType: String,
-    /**
-     * The fields the consumer knows for this document type. An event that
-     * carries another field is not rejected because of it alone.
-     */
-    val knownFields: Set<String>,
-    /**
-     * The fields the consumer may write. The engine uses this to decide which
-     * operations of an outbound patch are allowed.
-     */
-    val writableFields: Set<String>,
-) {
-    init {
-        require(documentType.isNotBlank()) { "documentType must not be blank" }
-        require(knownFields.all { it.isNotBlank() }) { "known field names must not be blank" }
-        require(writableFields.all { it.isNotBlank() }) { "writable field names must not be blank" }
     }
 }
 

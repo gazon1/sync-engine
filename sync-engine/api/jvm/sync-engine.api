@@ -53,8 +53,8 @@ public final class io/github/gazon1/syncengine/engine/PullStatus : java/lang/Enu
 }
 
 public final class io/github/gazon1/syncengine/engine/PushPhase {
-	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;Lio/github/gazon1/syncengine/contract/MonotonicClock;II)V
-	public synthetic fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;Lio/github/gazon1/syncengine/contract/MonotonicClock;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;II)V
+	public synthetic fun <init> (Lio/github/gazon1/syncengine/contract/SyncTransport;Lio/github/gazon1/syncengine/contract/SyncStorage;Lio/github/gazon1/syncengine/contract/SyncCursorStore;Lio/github/gazon1/syncengine/contract/WallClock;Lio/github/gazon1/syncengine/contract/SyncDiagnostics;IIILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun run (Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun run$default (Lio/github/gazon1/syncengine/engine/PushPhase;Lio/github/gazon1/syncengine/contract/SyncScope;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
@@ -65,19 +65,17 @@ public final class io/github/gazon1/syncengine/engine/PushPhaseKt {
 }
 
 public final class io/github/gazon1/syncengine/engine/PushSummary {
-	public fun <init> (IIIII)V
+	public fun <init> (IIII)V
 	public final fun component1 ()I
 	public final fun component2 ()I
 	public final fun component3 ()I
 	public final fun component4 ()I
-	public final fun component5 ()I
-	public final fun copy (IIIII)Lio/github/gazon1/syncengine/engine/PushSummary;
-	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/PushSummary;IIIIIILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/PushSummary;
+	public final fun copy (IIII)Lio/github/gazon1/syncengine/engine/PushSummary;
+	public static synthetic fun copy$default (Lio/github/gazon1/syncengine/engine/PushSummary;IIIIILjava/lang/Object;)Lio/github/gazon1/syncengine/engine/PushSummary;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAccepted ()I
 	public final fun getDeadLettered ()I
 	public final fun getProcessed ()I
-	public final fun getReleasedClaims ()I
 	public final fun getRetried ()I
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;

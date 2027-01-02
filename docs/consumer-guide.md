@@ -143,7 +143,6 @@ val engine = SyncEngine(
         cursorStore = cursorStore,
         wallClock = wallClock,
         diagnostics = diagnostics,
-        monotonicClock = monotonicClock,
     ),
     pullPhase = PullPhase(
         transport = transport,
@@ -241,7 +240,6 @@ interface SyncStorage {
         lease: SyncScopeLease,
     )
     suspend fun releaseClaims(scope: SyncScope, recordScopes: Map<String, SyncScope>, lease: SyncScopeLease)
-    suspend fun loadShadow(scope: SyncScope, documentType: String, documentId: String): SyncShadowRecord?
     suspend fun confirmPulledDocument(
         scope: SyncScope,
         confirmation: SyncShadowConfirmation,

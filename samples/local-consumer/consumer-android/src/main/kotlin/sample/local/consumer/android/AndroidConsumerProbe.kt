@@ -32,7 +32,6 @@ object AndroidConsumerProbe {
             accepted = 0,
             retried = 0,
             deadLettered = 0,
-            releasedClaims = 0,
         )
 
     fun terminalPullStatus(): PullStatus = PullStatus.COMMITTED

@@ -24,7 +24,6 @@ internal class RecordingStorage : SyncStorage {
         MutableList<Triple<SyncScope, SyncShadowConfirmation, SyncScopeLease>> = mutableListOf()
 
     var claimResult: List<SyncOutboxRecord> = emptyList()
-    var loadShadowResult: SyncShadowRecord? = null
     var confirmOutcome: SyncShadowConfirmationOutcome = SyncShadowConfirmationOutcome.Confirmed
 
     override suspend fun enqueueWithShadow(
@@ -62,12 +61,6 @@ internal class RecordingStorage : SyncStorage {
         releaseCalls += scope to recordScopes.keys
         releaseRecordScopes += recordScopes
     }
-
-    override suspend fun loadShadow(
-        scope: SyncScope,
-        documentType: String,
-        documentId: String,
-    ): SyncShadowRecord? = loadShadowResult
 
     override suspend fun shelve(
         scope: SyncScope,

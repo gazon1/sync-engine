@@ -2,7 +2,6 @@ package io.github.gazon1.syncengine.engine
 
 import io.github.gazon1.syncengine.contract.PullPage
 import io.github.gazon1.syncengine.contract.SyncCursor
-import io.github.gazon1.syncengine.contract.SyncEvent
 import io.github.gazon1.syncengine.contract.SyncScopeLease
 import io.github.gazon1.syncengine.contract.SyncTransport
 import kotlinx.coroutines.CancellationException
@@ -56,21 +55,7 @@ internal class PullPageFetcher(
 }
 
 /**
- * What the validate stage made of a page.
- *
- * @property readable the events that may be applied, in the order the server sent them.
- * @property violation the protocol violation that blocks the page, if any.
- * @property exhausted whether the page carries nothing at all - no events and
- *   no more pages - and the feed is therefore done.
- */
-internal data class PullPageValidation(
-    val readable: List<SyncEvent>,
-    val violation: String?,
-    val exhausted: Boolean,
-)
-
-/**
- * The validate stage: reads a page and says what may be applied.
+ * The validate stage: reads a page and says whether it may be applied.
  *
  * A page may carry a violation - a page whose cursor does not advance while it
  * claims more to come, or a page with events and no next cursor. The
@@ -80,46 +65,33 @@ internal data class PullPageValidation(
  */
 internal object PullPageValidator {
     /**
-     * The validation of [page], which was requested with [requested].
+     * The protocol violation of [page], which was requested with [requested], or
+     * null when the page may be applied.
      *
      * [requested] is the cursor the page was asked for; a page that answers
      * with the same cursor did not advance.
      */
-    fun validate(
-        page: PullPage,
-        requested: SyncCursor?,
-    ): PullPageValidation {
-        val violation = violationOf(page, requested)
-        return PullPageValidation(
-            readable = if (violation == null) page.events else emptyList(),
-            violation = violation,
-            exhausted = page.events.isEmpty() && !page.hasMore,
-        )
-    }
-
-    private fun violationOf(
+    fun violationOf(
         page: PullPage,
         requested: SyncCursor?,
     ): String? {
         // The events of a page are checked before the flag of the page: a page
-        // that carries events and no cursor is wrong in the same way whether
-        // it claims more pages or not, and the reason of the matrix is the one
-        // of the events.
-        if (page.events.isNotEmpty()) {
-            if (page.nextCursor == null) {
-                return SyncDiagnosticReasons.PAGE_INVALID_EVENTS_WITHOUT_CURSOR
-            }
-            if (page.nextCursor == requested) {
-                return SyncDiagnosticReasons.PAGE_INVALID_NO_PROGRESS
+        // that carries events and no cursor is wrong in the same way whether it
+        // claims more pages or not, and the reason of the matrix is the one of
+        // the events.
+        val carriesEvents = page.events.isNotEmpty()
+        if (!carriesEvents && !page.hasMore) {
+            return null
+        }
+        if (page.nextCursor == null) {
+            return if (carriesEvents) {
+                SyncDiagnosticReasons.PAGE_INVALID_EVENTS_WITHOUT_CURSOR
+            } else {
+                SyncDiagnosticReasons.PAGE_INVALID_MORE_WITHOUT_CURSOR
             }
         }
-        if (page.hasMore) {
-            if (page.nextCursor == null) {
-                return SyncDiagnosticReasons.PAGE_INVALID_MORE_WITHOUT_CURSOR
-            }
-            if (page.nextCursor == requested) {
-                return SyncDiagnosticReasons.PAGE_INVALID_NO_PROGRESS
-            }
+        if (page.nextCursor == requested) {
+            return SyncDiagnosticReasons.PAGE_INVALID_NO_PROGRESS
         }
         return null
     }
