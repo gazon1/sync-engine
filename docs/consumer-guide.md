@@ -221,6 +221,9 @@ What the library guarantees, and what it does not:
 
 - Concurrent calls to the **same** engine instance are supported. They coalesce into at
   most one follow-up cycle and never start overlapping mutation cycles.
+- The scope provider is called outside the internal locks of the coordinator. A slow or
+  blocking scope provider stops neither the running cycle nor the requests that follow
+  it, and an exception of the provider propagates to the caller unchanged.
 - **Independent** engine instances over the same storage are not a supported
   configuration. Two engines do not know about each other, so they can start
   overlapping cycles against the same rows. The library does not serialize them and
@@ -458,6 +461,9 @@ Every guarantee links to the test that proves it.
 | The same document id in different scopes never collides. | [`PushPhaseTest.sameDocumentIdInDifferentScopesIsIsolated`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushPhaseTest.kt), [`ScopeLeaseTest.recordsWithSameDocumentIdInDifferentScopesAreNotEqual`](../sync-contract/src/commonTest/kotlin/io/github/gazon1/syncengine/contract/ScopeLeaseTest.kt) |
 | Two concurrent triggers never run overlapping cycles, and two concurrent pushes never send the same record twice. | [`CoordinatorAndEngineTest.concurrentTriggersCoalesceAndCyclesNeverOverlap`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/CoordinatorAndEngineTest.kt), [`PushCycleBoundaryTest.twoConcurrentPushesNeverSendTheSameRecordTwice`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
 | The pending trigger of the active scope is not lost when an outdated scope registers late. | [`ScopeCaptureOrderTest.outOfOrderScopeCaptureDoesNotDropTheTriggerOfTheActiveScope`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
+| An outdated request does not evict the pending work of a newer request. | [`ScopeCaptureOrderTest.aLateScopeResolutionDoesNotEvictThePendingWorkOfANewerRequest`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
+| A suspending scope resolution blocks neither the running cycle nor the requests that follow it. | [`ScopeCaptureOrderTest.aSuspendedScopeResolutionDoesNotBlockTheCompletionOfTheRunningCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
+| A cancelled scope resolution leaves no pending trigger behind. | [`ScopeCaptureOrderTest.aCancelledScopeResolutionLeavesNoTicketAndKeepsTheCoordinatorUsable`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/ScopeCaptureOrderTest.kt) |
 | A record enqueued while a push is in flight belongs to the next cycle. | [`PushCycleBoundaryTest.aRecordEnqueuedDuringAnInFlightPushIsDeliveredByTheNextCycle`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/PushCycleBoundaryTest.kt) |
 | The diagnostics of a cycle can never change its outcome. | [`DiagnosticsAndTimeTest.anObserverFailureBeforeAndAfterASuccessfulOperationDoesNotChangeTheResult`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt), [`DiagnosticsAndTimeTest.anObserverFailureDuringASyncFailureDoesNotMaskTheOriginalFailure`](../sync-engine/src/commonTest/kotlin/io/github/gazon1/syncengine/engine/DiagnosticsAndTimeTest.kt) |
 
