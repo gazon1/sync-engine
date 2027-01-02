@@ -5,6 +5,7 @@ import io.github.gazon1.syncengine.contract.SyncDiagnosticEvent
 import io.github.gazon1.syncengine.contract.SyncDiagnosticOutcome
 import io.github.gazon1.syncengine.contract.SyncDiagnosticStage
 import io.github.gazon1.syncengine.contract.SyncDiagnostics
+import kotlinx.coroutines.CancellationException
 
 /**
  * The narrow diagnostics seam the engine stages write to.
@@ -61,12 +62,60 @@ internal class SyncDiagnosticsReporter(
         }
     }
 
+    /** Starts diagnostic timing only when there is an observer to receive it. */
+    fun startTiming(): Long? = if (observer == null) null else monotonicClock?.nowNanos()
+
+    /**
+     * Runs one operation whose ordinary failure is reported as [failureReason].
+     * The duration is captured before the observer runs; cancellation is reported
+     * and rethrown unchanged, while fatal errors pass through untouched.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    // Adapter failures are intentionally reported and rethrown unchanged.
+    suspend fun <T> measure(
+        stage: SyncDiagnosticStage,
+        operationId: String? = null,
+        failureReason: String,
+        operation: suspend () -> T,
+    ): T {
+        val startedAt = startTiming()
+        return try {
+            val result = operation()
+            record(
+                stage,
+                SyncDiagnosticOutcome.SUCCEEDED,
+                operationId = operationId,
+                durationNanos = elapsedSince(startedAt),
+            )
+            result
+        } catch (cancellation: CancellationException) {
+            record(
+                stage,
+                SyncDiagnosticOutcome.CANCELLED,
+                operationId = operationId,
+                reasonCode = SyncDiagnosticReasons.CANCELLED,
+                durationNanos = elapsedSince(startedAt),
+            )
+            throw cancellation
+        } catch (failure: Exception) {
+            record(
+                stage,
+                SyncDiagnosticOutcome.FAILED,
+                operationId = operationId,
+                reasonCode = failureReason,
+                durationNanos = elapsedSince(startedAt),
+            )
+            throw failure
+        }
+    }
+
     /**
      * The elapsed monotonic nanoseconds since [startedNanos]. The reading is taken
      * from the monotonic clock only, so a wall-clock jump can never influence it,
      * and the result is never negative.
      */
     fun elapsedSince(startedNanos: Long?): Long? {
+        if (observer == null) return null
         val start = startedNanos ?: return null
         val clock = monotonicClock ?: return null
         val elapsed = clock.nowNanos() - start

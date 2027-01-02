@@ -381,39 +381,16 @@ last page, and the applier has to be idempotent.
 
 ## Diagnostics and redaction
 
-`SyncDiagnostics` is an optional observer of typed, payload-free events. The events carry
-the cycle id, the operation id (the patch id of a push event, the event id of a pull event),
-the stage, the outcome, an optional duration and a stable reason code.
+`SyncDiagnostics` is an optional synchronous observer of payload-free events. Ordinary
+observer exceptions are isolated; fatal `Error`s propagate. Keep the observer fast,
+non-blocking and free of I/O or recursive sync calls. Events contain no credentials,
+payloads or private identifiers. Durations use the injected monotonic clock and are
+computed before the observer runs.
 
-The observer is observational only:
-
-- An ordinary exception of the observer is isolated: it can neither change the result of a
-  cycle nor mask a failure the cycle was already reporting.
-- A fatal error (for example an `AssertionError`) propagates immediately.
-- The observer must not trigger sync work recursively.
-
-The observer runs synchronously on the sync path, so it must be fast and non-blocking, do
-no I/O and not recursively invoke the same engine. Ordinary observer exceptions are
-isolated and are not counted or exposed; fatal errors propagate.
-
-The events never contain an owner id, a profile id, a document id, a payload, a credential
-or any other personal data. The correlation ids are opaque and scope-safe. The reason codes
-of the engine are a stable vocabulary; the reason code of an adapter stays with the adapter
-and never enters an event. `CYCLE/SUCCEEDED` means orchestration returned normally; it does
-not mean Pull committed its cursor or every outbound operation was accepted. Use the
-terminal `PULL` and per-operation `PUSH`/`SETTLE` events for replication outcomes.
-
-`SyncEngine` owns `CYCLE` and `COORDINATION`; `PushPhase` owns `CLAIM`, `TRANSPORT`, `PUSH` and
-`SETTLE`; `PullPhase` owns `PULL`, `FETCH`, `VALIDATE`, `APPLY` and `COMMIT`; the phase
-detecting lease loss owns `SCOPE`. `ENQUEUE` belongs to the consumer's atomic enqueue and
-marker operation, and `HLC` to its HLC boundary; this library does not currently emit
-either. Fetch and validation failures are not commit failures. Every started aggregate
-Pull and Push emits one terminal event. Durations use only the injected `MonotonicClock`
-and are captured before the observer runs; without that clock, duration is null. The full
-engine reason-code catalogue, with producer, retryability, cursor-hold effect and owner,
-is in the [sync contract specification](spec/sync-contract.md#diagnostics-and-redaction).
-The unkeyed `SETTLE` event times the guarded batch call; keyed settlement classifications
-have null duration because the storage port does not measure each item separately.
+`CYCLE/SUCCEEDED` reports normal orchestration, not complete replication. Use terminal
+`PULL` and operation-level `PUSH`/`SETTLE` events for phase outcomes. The full stage
+ownership, reason-code catalogue, retry and cursor semantics, and batch settlement timing
+are defined by the [sync contract specification](spec/sync-contract.md#diagnostics-and-redaction).
 
 ## Guarantees
 

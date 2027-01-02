@@ -323,6 +323,31 @@ class DiagnosticsAndTimeTest {
         }
 
     @Test
+    fun aFatalObserverErrorPropagatesWithoutBeingSuppressed() =
+        runTest {
+            val cycle = cycleWithWork()
+            val fatal = AssertionError("fatal observer failure")
+            var firstEvent = true
+            val observer =
+                object : SyncDiagnostics {
+                    override fun record(event: SyncDiagnosticEvent) {
+                        if (firstEvent) {
+                            firstEvent = false
+                            throw fatal
+                        }
+                    }
+                }
+
+            val thrown =
+                kotlin.test.assertFailsWith<AssertionError> {
+                    engine(cycle, observer).requestSync()
+                }
+
+            assertTrue(thrown === fatal)
+            assertTrue(cycle.transport.pushCalls.isEmpty())
+        }
+
+    @Test
     fun anOrdinaryFailureOfTheCycleIsReportedAsAFailedCycle() =
         runTest {
             val cycle = cycleWithWork()

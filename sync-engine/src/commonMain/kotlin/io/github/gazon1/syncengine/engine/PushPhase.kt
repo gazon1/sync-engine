@@ -109,17 +109,16 @@ public class PushPhase(
         var claimed: List<SyncOutboxRecord> = emptyList()
         var recordScopes: Map<String, SyncScope> = emptyMap()
         var failure: Throwable? = null
-        var cleanupFailure: Throwable? = null
         var phaseOutcome = SyncDiagnosticOutcome.FAILED
         var phaseReason: String? = SyncDiagnosticReasons.CYCLE_FAILURE
-        var summary: PushSummary? = null
+        var summary = PushSummary(0, 0, 0, 0, 0)
 
         reporter.record(SyncDiagnosticStage.PUSH, SyncDiagnosticOutcome.STARTED)
-        val phaseStart = monotonicClock?.nowNanos()
+        val phaseStart = reporter.startTiming()
         try {
             currentCoroutineContext().ensureActive()
             reporter.record(SyncDiagnosticStage.CLAIM, SyncDiagnosticOutcome.STARTED)
-            val claimStart = monotonicClock?.nowNanos()
+            val claimStart = reporter.startTiming()
             // Claiming mutates storage before the result reaches us. Holding the
             // claim call in a NonCancellable block lets us capture the exact claimed
             // records before cancellation is observed, so the cleanup below can
@@ -176,7 +175,6 @@ public class PushPhase(
             if (claimed.isEmpty()) {
                 phaseOutcome = SyncDiagnosticOutcome.SUCCEEDED
                 phaseReason = null
-                summary = PushSummary(0, 0, 0, 0, 0)
             } else {
                 val claimedSummary = runClaimed(scope, lease, claimed, recordScopes, reporter)
                 if (cursorStore.isLeaseCurrent(scope, lease)) {
@@ -196,8 +194,7 @@ public class PushPhase(
             }
         } finally {
             if (claimed.isNotEmpty()) {
-                cleanupFailure = releaseClaims(scope, recordScopes, lease)
-                val cleanup = cleanupFailure
+                val cleanup = releaseClaims(scope, recordScopes, lease)
                 val primaryFailure = failure
                 if (cleanup != null && primaryFailure != null && primaryFailure !== cleanup) {
                     primaryFailure.addSuppressed(cleanup)
@@ -226,7 +223,7 @@ public class PushPhase(
         }
         val failureToThrow = failure
         if (failureToThrow != null) throw failureToThrow
-        return checkNotNull(summary)
+        return summary
     }
 
     /** What the phase does with one claimed record. */
@@ -314,8 +311,10 @@ public class PushPhase(
         }
 
         if (settleable.isNotEmpty()) {
-            val settleStart = monotonicClock?.nowNanos()
-            try {
+            reporter.measure(
+                SyncDiagnosticStage.SETTLE,
+                failureReason = SyncDiagnosticReasons.SETTLEMENT_FAILURE,
+            ) {
                 storage.settlePushOutcomes(
                     scope = scope,
                     outcomes = settleable,
@@ -323,30 +322,7 @@ public class PushPhase(
                     recordScopes = recordScopes,
                     lease = lease,
                 )
-            } catch (throwable: Exception) {
-                reporter.record(
-                    SyncDiagnosticStage.SETTLE,
-                    if (throwable is CancellationException) {
-                        SyncDiagnosticOutcome.CANCELLED
-                    } else {
-                        SyncDiagnosticOutcome.FAILED
-                    },
-                    reasonCode =
-                        if (throwable is CancellationException) {
-                            SyncDiagnosticReasons.CANCELLED
-                        } else {
-                            SyncDiagnosticReasons.SETTLEMENT_FAILURE
-                        },
-                    durationNanos = reporter.elapsedSince(settleStart),
-                )
-                throw throwable
             }
-            val settleDuration = reporter.elapsedSince(settleStart)
-            reporter.record(
-                SyncDiagnosticStage.SETTLE,
-                SyncDiagnosticOutcome.SUCCEEDED,
-                durationNanos = settleDuration,
-            )
             settleable.forEach { outcome ->
                 reporter.record(
                     SyncDiagnosticStage.SETTLE,
@@ -360,7 +336,7 @@ public class PushPhase(
             }
         }
         for (deadLetter in deadLetters) {
-            val shelveStart = monotonicClock?.nowNanos()
+            val shelveStart = reporter.startTiming()
             val shelved =
                 try {
                     storage.shelve(scope, deadLetter, lease)
@@ -576,7 +552,7 @@ public class PushPhase(
         reporter: SyncDiagnosticsReporter,
     ): List<PushOutcome> {
         reporter.record(SyncDiagnosticStage.TRANSPORT, SyncDiagnosticOutcome.STARTED)
-        val transportStart = monotonicClock?.nowNanos()
+        val transportStart = reporter.startTiming()
         val result: PushBatchResult =
             try {
                 transport.push(scope, patches, lease)
